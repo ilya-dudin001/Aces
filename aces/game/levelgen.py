@@ -118,17 +118,26 @@ def ground_spawns(mission, terrain, rnd, scale=1.0):
                         out.append((wy, kind, dict(x=x, angle=ang, speed=6)))
                     break
         elif kind == "loco":
-            if terrain.rail_x is not None:
-                spd = rnd.choice((-16, 14))
-                cars = ["loco"] + [rnd.choice(("boxcar", "boxcar", "flakcar")) for _ in range(rnd.randint(3, 5))]
-                if spd < 0:
-                    pass
-                for i, c in enumerate(cars):
-                    y = wy + (i * 30 if spd < 0 else -i * 30)
-                    if 0 < y < len(terrain.rail_x):
-                        out.append((y, c, dict(x=float(terrain.rail_x[y]), follow="rail", speed=spd)))
+            out.extend(train(terrain, wy, rnd))
         wy += int(rnd.uniform(110, 190) / dens)
     out.sort(key=lambda e: e[0])
+    return out
+
+
+def train(terrain, wy, rnd, hunt=False):
+    """Поезд вдоль железной дороги: паровоз + вагоны."""
+    out = []
+    if terrain.rail_x is None:
+        return out
+    spd = rnd.choice((-16, 14))
+    cars = ["loco"] + [rnd.choice(("boxcar", "boxcar", "flakcar")) for _ in range(rnd.randint(3, 5))]
+    for i, c in enumerate(cars):
+        y = wy + (i * 30 if spd < 0 else -i * 30)
+        if 0 < y < len(terrain.rail_x):
+            p = dict(x=float(terrain.rail_x[y]), follow="rail", speed=spd)
+            if hunt and c == "loco":
+                p["hunt"] = True
+            out.append((y, c, p))
     return out
 
 

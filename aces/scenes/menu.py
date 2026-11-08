@@ -55,13 +55,14 @@ class MainMenu(Scene):
         super().__init__(app)
         sv = app.save
         self.menu = Menu([
-            ("КАМПАНИЯ", "campaign", True, "medal"),
+            ("КАМПАНИЯ", "campaign", True, "map"),
             ("АНГАР", "hangar", True, "wingman"),
             ("МАСТЕРСКАЯ", "workshop", True, "engine"),
-            ("МОДУЛИ", "modules", True, "sync"),
+            ("ОСНАЩЕНИЕ", "modules", True, "gear"),
+            ("ПИЛОТ", "pilot", True, "pilot"),
             ("НАСТРОЙКИ", "settings", True, "aim"),
             ("ВЫХОД", "quit", True, "parachute"),
-        ], 40, 108, w=190, h=26, gap=7)
+        ], 40, 100, w=190, h=24, gap=6)
         self.menu.sel = sel
 
     def update(self, dt, inp):
@@ -70,8 +71,8 @@ class MainMenu(Scene):
         if inp.pressed("back"):
             self.app.switch(TitleScene(self.app))
         if k == "campaign":
-            from .campaign import CampaignScene
-            self.app.switch(CampaignScene(self.app))
+            from .campaign import ChapterSelectScene
+            self.app.switch(ChapterSelectScene(self.app))
         elif k == "hangar":
             from .hangar import HangarScene
             self.app.switch(HangarScene(self.app))
@@ -79,8 +80,11 @@ class MainMenu(Scene):
             from .hangar import WorkshopScene
             self.app.switch(WorkshopScene(self.app))
         elif k == "modules":
-            from .hangar import ModulesScene
-            self.app.switch(ModulesScene(self.app))
+            from .equipment import EquipmentScene
+            self.app.switch(EquipmentScene(self.app))
+        elif k == "pilot":
+            from .pilot import PilotScene
+            self.app.switch(PilotScene(self.app))
         elif k == "settings":
             self.app.switch(SettingsScene(self.app))
         elif k == "quit":
@@ -90,8 +94,8 @@ class MainMenu(Scene):
         backdrop().draw(s)
         dim(s, 110)
         top_bar(s, "ГЛАВНОЕ МЕНЮ", self.app.save)
-        font.HUGE.draw(s, "АСЫ НЕБА", 40, 52, ui.YELLOW)
-        font.FONT.draw(s, "1944", 42, 82, ui.WHITE)
+        font.HUGE.draw(s, "АСЫ НЕБА", 40, 46, ui.YELLOW)
+        font.FONT.draw(s, "1944", 42, 76, ui.WHITE)
         self.menu.draw(s)
         # Карточка текущего самолёта
         sv = self.app.save
@@ -99,7 +103,7 @@ class MainMenu(Scene):
         r = pygame.Rect(W - 250, 60, 220, 250)
         ui.panel(s, r, "dark")
         font.FONT.draw(s, "ТЕКУЩИЙ САМОЛЁТ", r.centerx, r.top + 10, ui.GREY, align="center")
-        sp = assets.player[p["id"]]
+        sp = assets.plane(p["id"], sv.skin_of(p["id"]))
         img = sp.get(0, int(self.t * 30))
         big = pygame.transform.scale(img, (img.get_width() * 3, img.get_height() * 3))
         s.blit(pygame.transform.scale(sp.shadow, (sp.shadow.get_width() * 3, sp.shadow.get_height() * 3)),
@@ -107,14 +111,30 @@ class MainMenu(Scene):
         s.blit(big, (r.centerx - big.get_width() // 2, r.top + 30 + int(math.sin(self.t * 2) * 2)))
         font.FONT.draw(s, p["name"], r.centerx, r.top + 160, ui.YELLOW, align="center")
         font.FONT.draw(s, p["nation"], r.centerx, r.top + 172, ui.GREY, align="center")
+        lvp = sv.pilot_level()
+        pts = sv.perk_points()
+        font.FONT.draw(s, f"ПИЛОТ: УР. {lvp}" + (f"  · ОЧКОВ НАВЫКОВ: {pts}" if pts else ""), r.centerx, r.top + 182,
+                       ui.GREEN if pts else ui.GREY, align="center")
         lv = sum(sv.level(p["id"], t["id"]) for t in data.TRACKS)
         mx = sum(t["max"] for t in data.TRACKS)
-        font.FONT.draw(s, "УЛУЧШЕНИЯ", r.left + 14, r.top + 192, ui.GREY)
-        ui.bar(s, r.left + 14, r.top + 202, r.width - 28, 5, lv / mx, ui.YELLOW, segments=mx // 3)
-        mods = sv.equipped(p["id"])
-        font.FONT.draw(s, f"МОДУЛИ {len(mods)}/{p['slots']}", r.left + 14, r.top + 214, ui.GREY)
-        for i, m in enumerate(mods):
-            s.blit(icon(data.MODULE_BY_ID[m]["icon"]), (r.left + 14 + i * 20, r.top + 226))
+        font.FONT.draw(s, "УЛУЧШЕНИЯ", r.left + 14, r.top + 194, ui.GREY)
+        ui.bar(s, r.left + 14, r.top + 204, r.width - 28, 4, lv / mx, ui.YELLOW, segments=mx // 3)
+        from .. import parts_data
+        eq = sv.equipment(p["id"])
+        font.FONT.draw(s, f"ОСНАЩЕНИЕ {len(eq)}/9", r.left + 14, r.top + 212, ui.GREY)
+        for i, c in enumerate(parts_data.CATEGORIES):
+            pid = eq.get(c["id"])
+            if pid:
+                part = parts_data.PART_BY_ID[pid]
+                s.blit(icon(part["icon"]), (r.left + 12 + i * 21, r.top + 224))
+                s.fill(parts_data.RARITY[part["rarity"]]["col"], (r.left + 12 + i * 21, r.top + 241, 16, 1))
+
+        if self.app.save.migrated and self.t < 10:
+            ui.panel(s, (40, H - 44, 400, 24), "red", rivets=False)
+            font.FONT.draw(s, "ОБНОВЛЕНИЕ: МОДУЛИ ЗАМЕНЕНЫ ОСНАЩЕНИЕМ, ИХ СТОИМОСТЬ ВОЗВРАЩЕНА", 240, H - 40,
+                           ui.WHITE, align="center")
+            font.FONT.draw(s, "КАМПАНИЯ ПЕРЕСТРОЕНА В ГЛАВЫ, ЗА ЗВЁЗДЫ НАЧИСЛЕН ОПЫТ ПИЛОТА", 240, H - 30,
+                           ui.WHITE, align="center")
         bottom_hint(s, "ENTER - ВЫБОР   ESC - НАЗАД   МЫШЬ ПОДДЕРЖИВАЕТСЯ")
 
 
@@ -179,7 +199,7 @@ class SettingsScene(Scene):
             self.change(key, inp.wheel)
         if inp.pressed("confirm") or (inp.click and k is not None):
             if key == "back":
-                self.app.switch(MainMenu(self.app, 4))
+                self.app.switch(MainMenu(self.app, 5))
             elif key == "reset":
                 if self.confirm_reset:
                     self.app.save.reset()
@@ -191,7 +211,7 @@ class SettingsScene(Scene):
             else:
                 self.change(key, 1)
         if inp.pressed("back"):
-            self.app.switch(MainMenu(self.app, 4))
+            self.app.switch(MainMenu(self.app, 5))
 
     def draw(self, s):
         backdrop().draw(s)

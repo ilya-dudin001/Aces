@@ -390,6 +390,228 @@ ICONS = {
     "coin": ui_coin, "star": ui_star, "star_off": ui_star_off, "lock": ui_lock, "medal": ui_medal,
 }
 
+# ---------------- Оснащение / пилот (v2) ----------------
+NAVY = (40, 60, 110)
+PURPLE = (170, 110, 220)
+
+
+def p_stealth(cv):
+    for y in range(4, 12):
+        for x in range(1, 15):
+            d = ((x - 7.5) / 7) ** 2 + ((y - 8) / 4) ** 2
+            if d <= 1:
+                cv.set(x, y, WHITE)
+    cv.disc(8, 8, 2.6, NAVY)
+    cv.set(8, 7, WHITE)
+    cv.line(2, 14, 14, 2, RED)
+    cv.line(3, 14, 15, 2, RED)
+
+
+def p_fuel(cv):
+    cv.box(3, 4, 10, 11, RED)
+    cv.rect(4, 6, 8, 1, shade(RED, 0.7))
+    cv.rect(10, 2, 3, 2, DSTEEL)
+    cv.line(5, 8, 10, 12, shade(RED, 0.6))
+    cv.line(10, 8, 5, 12, shade(RED, 0.6))
+
+
+def p_gear(cv):
+    for k in range(10):
+        a = k / 10 * math.pi * 2
+        cv.disc(8 + math.cos(a) * 6, 8 + math.sin(a) * 6, 1.2, DSTEEL)
+    cv.disc(8, 8, 5.4, STEEL)
+    cv.disc(8, 8, 2, (50, 52, 56), shading=False)
+    cv.disc(12, 12, 3, BRASS)
+    cv.disc(12, 12, 1, (60, 50, 30), shading=False)
+
+
+def p_cannon37(cv):
+    cv.rect(7, 1, 3, 10, DSTEEL)
+    for y in range(1, 11):
+        cv.set(7, y, STEEL)
+    cv.rect(6, 0, 5, 2, DARK)
+    cv.box(4, 10, 9, 5, (90, 96, 84))
+    cv.disc(8, 12.5, 1.2, YEL)
+
+
+def p_cluster(cv):
+    cv.box(4, 1, 8, 9, (90, 98, 86))
+    cv.rect(4, 4, 8, 1, YEL)
+    for (x, y) in ((3, 12), (7, 13), (11, 12), (5, 15), (10, 15)):
+        cv.disc(x, y, 1.3, DARK)
+
+
+def p_binoc(cv):
+    for x0 in (4.5, 11.5):
+        cv.disc(x0, 10, 3.3, DARK)
+        cv.disc(x0, 10, 1.8, (80, 140, 200))
+        cv.set(int(x0) - 1, 9, WHITE)
+    cv.rect(4, 3, 3, 5, DARK)
+    cv.rect(10, 3, 3, 5, DARK)
+    cv.rect(7, 6, 3, 2, STEEL)
+
+
+def p_radio(cv):
+    cv.box(3, 7, 10, 8, (100, 110, 80))
+    cv.disc(6, 11, 1.8, DARK)
+    cv.rect(9, 9, 3, 1, YEL)
+    cv.rect(9, 12, 3, 1, YEL)
+    cv.line(11, 7, 14, 1, DSTEEL)
+    for k in range(3):
+        cv.set(14 - k, 1 + k * 0, CYAN)
+    cv.line(1, 4, 3, 2, CYAN)
+    cv.line(1, 2, 2, 1, CYAN)
+
+
+def p_gyro(cv):
+    for k in range(40):
+        a = k / 40 * math.pi * 2
+        cv.set(round(7.5 + math.cos(a) * 6.5), round(7.5 + math.sin(a) * 6.5), ORANGE)
+    for k in range(6):
+        a = k / 6 * math.pi * 2
+        cv.set(round(7.5 + math.cos(a) * 4), round(7.5 + math.sin(a) * 4), YEL)
+    cv.disc(8, 8, 1.4, RED, shading=False)
+
+
+def p_damper(cv):
+    cv.rect(2, 6, 9, 4, DSTEEL)
+    for y in range(6, 10):
+        cv.set(2, y, STEEL)
+    for x in range(4, 10, 2):
+        cv.set(x, 7, DARK)
+    cv.rect(11, 5, 3, 6, DARK)
+    cv.set(15, 7, (120, 80, 60))
+    cv.set(15, 8, (90, 70, 60))
+
+
+def p_quiet(cv):
+    cv.disc(8, 8, 2, DSTEEL)
+    for a in (0.3, 2.4, 4.5):
+        cv.line(8, 8, 8 + math.cos(a) * 7, 8 + math.sin(a) * 7, STEEL)
+    for k in range(3):
+        cv.set(13 + 0, 3 + k * 0, CYAN)
+    cv.line(12, 2, 15, 2, CYAN)
+    cv.line(12, 4, 14, 4, CYAN)
+
+
+def p_jammer(cv):
+    pts = [(1, 9), (4, 4), (7, 12), (10, 3), (13, 11), (15, 6)]
+    for a, b in zip(pts, pts[1:]):
+        cv.line(a[0], a[1], b[0], b[1], PURPLE)
+    cv.line(1, 14, 15, 14, DSTEEL)
+
+
+def p_night(cv):
+    for y in range(16):
+        for x in range(16):
+            if math.hypot(x + 0.5 - 8, y + 0.5 - 8) <= 6 and math.hypot(x + 0.5 - 11, y + 0.5 - 6) > 5:
+                cv.set(x, y, shade((230, 230, 200), 1.1 - (x + y) / 40))
+    for x, y in ((12, 12), (3, 3), (14, 3)):
+        cv.set(x, y, WHITE)
+
+
+def p_droptank(cv):
+    for y in range(2, 15):
+        w = 3.5 * math.sin((y - 1) / 14 * math.pi) + 0.5
+        for x in range(int(8 - w), int(8 + w) + 1):
+            cv.set(x, y, shade((150, 156, 140), 1.2 - (x - 8 + w) / (2 * w + 1) * 0.5))
+    cv.rect(6, 12, 5, 1, DSTEEL)
+
+
+def p_turbo(cv):
+    cv.disc(8, 8, 6.5, DSTEEL)
+    for k in range(8):
+        a = k / 8 * math.pi * 2
+        cv.line(8, 8, 8 + math.cos(a + 0.4) * 6, 8 + math.sin(a + 0.4) * 6, STEEL)
+    cv.disc(8, 8, 1.5, ORANGE, shading=False)
+
+
+def p_prop(cv):
+    cv.disc(8, 8, 2.2, RED)
+    for a in (-math.pi / 2, math.pi / 6, math.pi * 5 / 6):
+        for r in range(2, 8):
+            x = 8 + math.cos(a) * r
+            y = 8 + math.sin(a) * r
+            cv.set(round(x), round(y), DARK)
+            cv.set(round(x + math.cos(a + 1.57)), round(y + math.sin(a + 1.57)), DSTEEL)
+    cv.set(8, 1, YEL)
+
+
+def p_roll(cv):
+    for k in range(34):
+        a = k / 40 * math.pi * 2
+        cv.set(round(8 + math.cos(a) * 6), round(8 + math.sin(a) * 6), CYAN)
+    poly(cv, [(13, 4), (15, 9), (10, 8)], CYAN)
+    plane(cv, 3, 5, STEEL) if False else None
+    cv.rect(5, 7, 7, 2, STEEL)
+    cv.rect(7, 5, 2, 6, STEEL)
+
+
+def p_wing(cv):
+    poly(cv, [(1, 9), (8, 5), (15, 6), (15, 9), (8, 10)], STEEL)
+    cv.line(2, 9, 14, 7, WHITE)
+    cv.line(4, 12, 12, 12, CYAN)
+    cv.line(6, 14, 14, 14, CYAN)
+
+
+def p_capsule(cv):
+    poly(cv, [(3, 3), (13, 3), (14, 9), (8, 15), (2, 9)], (110, 116, 104))
+    poly(cv, [(5, 5), (11, 5), (11, 9), (8, 12), (5, 9)], (80, 140, 200), light=False)
+    cv.set(6, 6, WHITE)
+
+
+def p_shield(cv):
+    for k in range(40):
+        a = k / 40 * math.pi * 2
+        cv.set(round(7.5 + math.cos(a) * 6.5), round(7.5 + math.sin(a) * 6.5), (120, 190, 255))
+        cv.set(round(7.5 + math.cos(a) * 5.5), round(7.5 + math.sin(a) * 5.5), (70, 130, 220))
+    cv.rect(7, 4, 2, 8, WHITE)
+    cv.rect(4, 7, 8, 2, WHITE)
+
+
+def p_crate(cv):
+    cv.box(1, 4, 14, 11, BROWN)
+    cv.rect(1, 8, 14, 1, shade(BROWN, 0.7))
+    cv.line(2, 5, 14, 13, shade(BROWN, 0.75))
+    cv.rect(6, 3, 4, 3, YEL)
+    cv.rect(7, 7, 2, 3, YEL)
+
+
+def p_paint(cv):
+    cv.rect(10, 1, 4, 8, BROWN)
+    cv.rect(9, 8, 6, 2, STEEL)
+    poly(cv, [(9, 10), (15, 10), (13, 15), (10, 15)], RED)
+    cv.disc(4, 11, 3.2, BLUE)
+    cv.disc(4, 5, 2.4, YEL)
+
+
+def p_pilot(cv):
+    cv.disc(8, 6, 4.5, BROWN)
+    cv.rect(4, 4, 8, 2, (60, 40, 30))
+    for x0 in (5.5, 10.5):
+        cv.disc(x0, 6, 1.8, (110, 170, 210))
+    cv.rect(3, 11, 10, 4, (90, 100, 70))
+    cv.rect(7, 11, 2, 2, YEL)
+
+
+def p_map(cv):
+    poly(cv, [(1, 3), (6, 1), (10, 3), (15, 1), (15, 13), (10, 15), (6, 13), (1, 15)], (200, 186, 140))
+    cv.line(6, 1, 6, 13, shade((200, 186, 140), 0.7))
+    cv.line(10, 3, 10, 15, shade((200, 186, 140), 0.7))
+    cv.line(3, 11, 8, 6, RED)
+    cv.line(8, 6, 13, 8, RED)
+    cv.disc(13, 8, 1.4, RED, shading=False)
+
+
+ICONS.update({
+    "stealth": p_stealth, "fuel": p_fuel, "gear": p_gear, "cannon37": p_cannon37, "cluster": p_cluster,
+    "binoc": p_binoc, "radio": p_radio, "gyro": p_gyro, "damper": p_damper, "quiet": p_quiet,
+    "jammer": p_jammer, "night": p_night, "droptank": p_droptank, "turbo": p_turbo, "prop": p_prop,
+    "roll": p_roll, "wing": p_wing, "capsule": p_capsule, "shield": p_shield, "crate": p_crate,
+    "paint": p_paint, "pilot": p_pilot, "map": p_map,
+})
+
+
 _cache = {}
 
 

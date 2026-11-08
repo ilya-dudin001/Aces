@@ -32,10 +32,18 @@ class EBullet:
 
 def _aim(w, x, y):
     p = w.player
-    return math.atan2(p.y - y, p.x - x)
+    tx, ty = p.x, p.y
+    alt = w.objective.enemy_targets() if w.objective else []
+    if alt and random.random() < 0.35:
+        t = random.choice(alt)
+        tx, ty = t.x, t.y
+    noise = w.lo.aim_noise + (w.weather.aim_noise() if w.weather else 0)
+    return math.atan2(ty - y, tx - x) + (random.gauss(0, noise) if noise else 0)
 
 
 def shoot(w, x, y, ang, spd, kind="e_small", dmg=8, accel=0.0):
+    if w.lo.jam and random.random() < w.lo.jam:
+        return
     spd *= w.bullet_speed
     w.ebullets.append(EBullet(x, y, math.cos(ang) * spd, math.sin(ang) * spd, kind, dmg * w.diff["dmg"], accel))
 

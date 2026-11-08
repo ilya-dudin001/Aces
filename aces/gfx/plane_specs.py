@@ -183,6 +183,43 @@ ENEMY = {
         col=RLM71, col2=RLM70, camo="splinter", seed=59, mark="cross", mark_u=0.8, exhaust=False),
 }
 
+ENEMY.update({
+    "v1": dict(
+        len=22, fuse=[(0, 0.9), (0.12, 1.5), (0.7, 1.5), (1, 0.7)],
+        engines=[dict(x=0, y=12, len=11, hw=1.3, taper_from=0.8)],
+        wing=dict(y=8, root=4, tip=4, span=7, shape="straight"),
+        tail=dict(y=17, root=3, tip=2, span=4, shape="straight"), jet=True,
+        col=(112, 116, 100), col2=(90, 96, 80), camo=None, exhaust=False, mark=None, banks=(0,), frames=False),
+    "ju52": dict(
+        len=40, fuse=[(0, 2.4), (0.06, 3.0), (0.2, 3.3), (0.6, 2.9), (0.88, 1.3), (1, 0.6)],
+        engines=[dict(x=10, y=10, len=10, hw=2.4)],
+        wing=dict(y=12, root=13, tip=6, span=30, sweep=1.0, shape="tapered"),
+        tail=dict(y=33, root=6, tip=4, span=11, shape="rounded"), fins=[(0, 31, 40)],
+        canopy=[(4, 4, 2.4)], prop=dict(r=5, blades=3),
+        col=RLM71, col2=RLM70, camo="splinter", camo_scale=1.5, seed=65, mark="cross", mark_r=3.0, mark_u=0.68,
+        spinner=(40, 40, 40), panels=(0.2, 0.3, 0.4, 0.5, 0.6, 0.7), nose=YELLOW, nose_t=0.05),
+})
+
+# Союзные бомбардировщики (носом вверх, для эскорта)
+ALLY = {
+    "b17": dict(
+        len=56, fuse=[(0, 2.6), (0.08, 3.6), (0.3, 4.0), (0.65, 3.4), (0.9, 1.6), (1, 0.8)],
+        engines=[dict(x=10, y=13, len=12, hw=2.8), dict(x=19, y=14, len=11, hw=2.6)],
+        wing=dict(y=16, root=16, tip=6, span=38, sweep=1.5, shape="tapered"),
+        tail=dict(y=44, root=10, tip=4, span=14, shape="rounded"), fins=[(0, 41, 56)],
+        canopy=[(0, 6, 2.4), (10, 5, 2.2)], glass=[(0, 22, 1.6)], prop=dict(r=5, blades=3), nose_prop=False,
+        col=METAL, col2=OLIVE, camo=None, mark="usaf", mark_r=3.4, mark_u=0.72, banks=(0,),
+        panels=(0.25, 0.4, 0.55, 0.7), band=(200, 40, 40), band_t=0.9),
+    "b25": dict(
+        len=44, fuse=[(0, 2.2), (0.08, 3.0), (0.3, 3.2), (0.65, 2.8), (0.9, 1.4), (1, 0.8)],
+        engines=[dict(x=9, y=9, len=14, hw=2.6)],
+        wing=dict(y=12, root=11, tip=5, span=28, sweep=0.5, shape="tapered"),
+        tail=dict(y=37, root=5, tip=5, span=10, shape="straight"), fins=[(10, 36, 44)],
+        canopy=[(0, 6, 2.2), (8, 4, 2.0)], glass=[(0, 18, 1.4)], prop=dict(r=5, blades=3), nose_prop=False,
+        col=(176, 150, 110), col2=OLIVE, camo="blotch", camo_scale=1.5, mark="usaf", mark_r=3.0, mark_u=0.7,
+        banks=(0,), panels=(0.3, 0.5, 0.7)),
+}
+
 # Особые крупные самолёты-боссы (рендерятся тем же генератором)
 BOSS = {
     "bv238": dict(

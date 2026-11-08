@@ -154,7 +154,7 @@ PICKUP_PAL = {
     "k": (24, 24, 24), "w": (255, 255, 255), "y": (250, 214, 70), "Y": (200, 150, 30),
     "s": (220, 224, 230), "S": (150, 156, 170), "r": (210, 50, 40), "R": (140, 30, 28),
     "g": (90, 190, 80), "G": (40, 120, 50), "b": (80, 140, 230), "B": (40, 70, 160),
-    "o": (240, 140, 40), "d": (90, 90, 90),
+    "o": (240, 140, 40), "d": (90, 90, 90), "n": (150, 104, 60), "N": (100, 68, 40),
 }
 
 PICKUPS = {
@@ -218,6 +218,18 @@ PICKUPS = {
         ".kBBBBBBk.",
         "..kkkkkk..",
     ],
+    "crate": [
+        "kkkkkkkkkk",
+        "knnnnnnnNk",
+        "knyyyyyyNk",
+        "kNNNNNNNNk",
+        "knnnyynnNk",
+        "knnnyynnNk",
+        "knnnnnnnNk",
+        "knnnnnnnNk",
+        "kNNNNNNNNk",
+        "kkkkkkkkkk",
+    ],
     "medal": [
         "..kk..kk..",
         "..krkkbk..",
@@ -239,7 +251,7 @@ def pickup_frames(kind):
     w, h = base.get_size()
     for i in range(8):
         k = abs(math.cos(i / 8 * math.pi))
-        if kind in ("power", "repair", "strike"):
+        if kind in ("power", "repair", "strike", "crate"):
             k = 1.0
         ww = max(2, int(round(w * (0.25 + 0.75 * k))))
         s = pygame.Surface((w, h), pygame.SRCALPHA)

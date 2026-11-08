@@ -90,7 +90,7 @@ class Text:
 # ======================================================================
 class Bullet:
     __slots__ = ("x", "y", "vx", "vy", "dmg", "spr", "dead", "air", "ground", "pierce", "crit", "explosive",
-                 "kind", "r", "target", "t", "hit")
+                 "kind", "r", "target", "t", "hit", "homing", "turn")
 
     def __init__(self, x, y, ang, spd, dmg, kind="mg", air=True, ground=True):
         self.x, self.y = x, y
@@ -113,16 +113,29 @@ class Bullet:
         self.target = None
         self.t = 0.0
         self.hit = None
+        self.homing = 0
+        self.turn = 4.0
 
     def update(self, dt, world):
         self.t += dt
+        if self.homing and self.kind != "rocket" and self.t > 0.05:
+            # гироприцел: лёгкая подводка к ближайшей цели впереди
+            best, bd = None, 70 ** 2
+            for e in world.enemies:
+                if e.dead or e.y > self.y:
+                    continue
+                d = (e.x - self.x) ** 2 + ((e.y - self.y) * 0.5) ** 2
+                if d < bd:
+                    best, bd = e, d
+            if best is not None:
+                self.vx += max(-1, min(1, (best.x - self.x) / 20)) * 260 * self.homing * dt
         if self.kind == "rocket":
             tg = self.target
             if tg is not None and not tg.dead and self.t > 0.12:
                 a = math.atan2(tg.y - self.y, tg.x - self.x)
                 cur = math.atan2(self.vy, self.vx)
                 da = (a - cur + math.pi) % (math.pi * 2) - math.pi
-                cur += max(-4.0 * dt, min(4.0 * dt, da))
+                cur += max(-self.turn * dt, min(self.turn * dt, da))
                 spd = min(330, math.hypot(self.vx, self.vy) + 380 * dt)
                 self.vx, self.vy = math.cos(cur) * spd, math.sin(cur) * spd
                 self.spr = assets.rotated(assets.bul["rocket"], -math.degrees(cur) - 90, 10)
@@ -146,6 +159,7 @@ class Bomb:
         self.dur = 0.55
         self.dead = False
         self.radius = radius
+        self.napalm = 0
 
     def update(self, dt, world):
         self.t += dt
@@ -153,7 +167,11 @@ class Bomb:
         self.y += world.scroll_v * dt * 0.5
         if self.t >= self.dur:
             self.dead = True
-            world.ground_blast(self.x, self.y, self.radius, self.dmg)
+            if self.napalm:
+                world.fires.append(FireArea(world, self.x, self.y, self.napalm))
+                audio.play("boom")
+            else:
+                world.ground_blast(self.x, self.y, self.radius, self.dmg)
 
     def draw(self, s):
         k = 1 - self.t / self.dur * 0.55
@@ -161,6 +179,36 @@ class Bomb:
         w, h = max(1, int(spr.get_width() * k)), max(1, int(spr.get_height() * k))
         sc = pygame.transform.scale(spr, (w, h))
         s.blit(sc, (int(self.x - w / 2), int(self.y - h / 2)))
+
+
+class FireArea:
+    """Горящий напалм на земле: урон наземным целям в радиусе."""
+
+    def __init__(self, world, x, y, dps):
+        self.w = world
+        self.x = x
+        self.wy = world.scroll + (H - y)
+        self.dps = dps
+        self.t = 0.0
+        self.dead = False
+        self.r = 30
+
+    def update(self, dt):
+        self.t += dt
+        y = self.w.sy(self.wy)
+        if random.random() < 0.7:
+            a = random.uniform(0, math.pi * 2)
+            rr = random.uniform(0, self.r)
+            self.w.fx_air.append(Effect(assets.explosions["tiny"], self.x + math.cos(a) * rr * 1.2,
+                                        y + math.sin(a) * rr * 0.7, fps=16, ground=True))
+        for g in self.w.ground:
+            if not g.dead and (g.x - self.x) ** 2 + (g.y - y) ** 2 < (self.r + g.r) ** 2:
+                g.damage(self.dps * dt, silent=True)
+        b = self.w.boss
+        if b is not None and b.ground and b.hit_test(self.x, y, self.r) is not None:
+            b.damage(self.dps * dt * 0.5, silent=True)
+        if self.t > 3.0:
+            self.dead = True
 
 
 # ======================================================================
@@ -179,7 +227,7 @@ class Pickup:
     def update(self, dt, world):
         self.t += dt
         p = world.player
-        rad = 90 if world.lo.has("magnet") else 26
+        rad = world.lo.magnet
         if p.alive and (self.x - p.x) ** 2 + (self.y - p.y) ** 2 < rad * rad:
             a = math.atan2(p.y - self.y, p.x - self.x)
             sp = 260
@@ -230,7 +278,8 @@ class AirEnemy:
         self.burn = 0.0
         self.burn_dps = 0.0
         lo, hi = d["cd"]
-        self.cd = random.uniform(lo, hi) * 0.6 / world.diff["fire"]
+        self.cd = random.uniform(lo, hi) * 0.6 / world.diff["fire"] + world.lo.first_delay
+        self.target_mark = False
         self.group = kw.get("group")
         self.heavy = d.get("heavy", False)
         self.armored = False
@@ -293,7 +342,7 @@ class AirEnemy:
         self.cd -= dt
         if self.cd <= 0:
             lo, hi = self.d["cd"]
-            self.cd = random.uniform(lo, hi) / w.diff["fire"]
+            self.cd = random.uniform(lo, hi) / w.fire_mult()
             if 8 < self.y < H * 0.72 and 4 < self.x < FIELD_W - 4 and self.d["fire"]:
                 F.fire(w, self.x, self.y + self.r * 0.6, self.d["fire"])
                 audio.play("enemy_shot", 0.5)
@@ -424,7 +473,8 @@ class GroundUnit:
         self.flash = 0.0
         self.t = random.uniform(0, 3)
         lo, hi = d["cd"]
-        self.cd = random.uniform(lo, hi) / world.diff["fire"]
+        self.cd = random.uniform(lo, hi) / world.diff["fire"] + world.lo.first_delay
+        self.target_mark = False
         self.turret = None
         self.turret_angle = angle
         self.turret_off = 0
@@ -471,7 +521,7 @@ class GroundUnit:
         self.cd -= dt
         if self.cd <= 0:
             lo, hi = self.d["cd"]
-            self.cd = random.uniform(lo, hi) / w.diff["fire"]
+            self.cd = random.uniform(lo, hi) / w.fire_mult()
             if self.d["fire"] and 6 < y < H * 0.8 and w.player.alive:
                 if self.kind == "destroyer":
                     for ox, oy in self.turrets:

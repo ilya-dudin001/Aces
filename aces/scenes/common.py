@@ -75,9 +75,11 @@ def top_bar(s, title, save, sub=None):
     x = W - 10
     w = ui.coins(s, x, 9, save.coins, align="right")
     x -= w + 18
-    font.FONT.draw(s, f"{save.total_stars()}/{8 * 3}", x, 9, ui.WHITE, align="right")
+    from .. import campaign_data as C
+    tot = f"{save.total_stars()}/{len(C.MISSIONS) * 3}"
+    font.FONT.draw(s, tot, x, 9, ui.WHITE, align="right")
     from ..icons_proxy import get
-    s.blit(get("star"), (x - font.FONT.size(f"{save.total_stars()}/24")[0] - 18, 3))
+    s.blit(get("star"), (x - font.FONT.size(tot)[0] - 18, 3))
     if sub:
         font.FONT.draw(s, sub, W // 2 + 40, 9, ui.GREY, align="center")
 

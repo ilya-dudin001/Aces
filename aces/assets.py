@@ -55,12 +55,41 @@ def load(progress=None):
         progress(1.0, "Готово")
 
 
+_skin = {}
+
+
+def plane(pid, skin=None):
+    """Самолёт игрока в выбранной окраске."""
+    if not skin or skin == "default":
+        return player[pid]
+    key = (pid, skin)
+    s = _skin.get(key)
+    if s is None:
+        from . import skins_data
+        spec = dict(plane_specs.PLAYER[pid])
+        spec.update(skins_data.skin(pid, skin)["ov"])
+        s = planes.render(spec)
+        _skin[key] = s
+    return s
+
+
+_ally = {}
+
+
+def ally(aid):
+    s = _ally.get(aid)
+    if s is None:
+        s = planes.render(plane_specs.ALLY[aid])
+        _ally[aid] = s
+    return s
+
+
 def enemy(eid, theater=None):
     key = (eid, theater)
     s = _enemy.get(key)
     if s is None:
         spec = dict(plane_specs.ENEMY[eid])
-        if theater and theater in plane_specs.THEATER_TINTS and eid not in ("me262", "me163"):
+        if theater and theater in plane_specs.THEATER_TINTS and eid not in ("me262", "me163", "v1"):
             spec.update(plane_specs.THEATER_TINTS[theater])
         s = planes.render(spec, flip=True)
         _enemy[key] = s

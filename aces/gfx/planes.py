@@ -290,6 +290,9 @@ def render(spec, flip=False):
                     base = band
                 if mat == M_WING and tipcol is not None and a > 0.86:
                     base = tipcol
+                tcol = spec.get("tail_col")
+                if tcol is not None and (mat == M_TAIL or (mat == M_FUSE and b > 0.86)):
+                    base = tcol
                 if inv and mat == M_WING and 0.3 < a < 0.58:
                     k = int((a - 0.3) / 0.056)
                     base = (232, 232, 228) if k % 2 == 0 else (24, 24, 24)
@@ -339,7 +342,7 @@ def render(spec, flip=False):
                     f += -0.14 * bank * side
                 elif mat == M_FIN:
                     f = 0.7 if a < 0.8 else 0.55
-                    base = col
+                    base = spec.get("tail_col") or col
                 # общий градиент сверху вниз
                 f += 0.05 * (0.5 - y / h)
                 f = round(f / 0.06) * 0.06

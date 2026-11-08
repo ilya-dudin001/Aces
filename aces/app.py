@@ -20,10 +20,11 @@ KEYMAP = {
     "pause": (pygame.K_ESCAPE, pygame.K_p),
     "tab_l": (pygame.K_q, pygame.K_PAGEUP),
     "tab_r": (pygame.K_e, pygame.K_PAGEDOWN),
-    "alt": (pygame.K_TAB, pygame.K_c),
+    "alt": (pygame.K_TAB,),
+    "roll": (pygame.K_c, pygame.K_v),
 }
 PAD = {"confirm": (0,), "back": (1,), "fire": (0, 2), "strike": (1, 3), "wep": (4, 5), "pause": (7, 6),
-       "tab_l": (4,), "tab_r": (5,), "alt": (3,)}
+       "tab_l": (4,), "tab_r": (5,), "alt": (3,), "roll": (3,)}
 
 
 class Input:

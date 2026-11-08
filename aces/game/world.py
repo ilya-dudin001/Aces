@@ -1,4 +1,4 @@
-"""Игровой мир миссии: прокрутка, спавн, столкновения, состояния."""
+"""Игровой мир миссии: прокрутка, спавн, цели, погода, столкновения, состояния."""
 import math
 import random
 import pygame
@@ -6,22 +6,22 @@ import pygame
 from .. import assets, audio, data, font
 from ..config import FIELD_W, H
 from ..gfx import terrain as TR
-from ..gfx import ground as G
-from .entities import Effect, Debris, Text, Pickup, GroundUnit, Wreck, AirEnemy, Bullet
+from .entities import Effect, Debris, Text, Pickup, GroundUnit, Wreck, prewarm
 from .player import Player, Wingman
 from .bosses import Boss
-from . import levelgen
+from .weather import Weather
+from . import levelgen, missions
 
 ARMOR_THEATER = {"channel": "grey", "normandy": "green", "desert": "desert", "steppe": "green",
                  "winter": "winter", "fjord": "grey", "industrial": "grey", "city": "grey"}
-GROUND_BOSSES = ("train", "maus", "battleship", "flaktower")
 
 
 class World:
     def __init__(self, mission, loadout, difficulty=1, seed=None):
         self.m = mission
         self.lo = loadout
-        mi = mission["id"] - 1
+        self.level = mission.get("level", 0)
+        mi = self.level * 7 / 26
         self.diff = dict(data.DIFFICULTY[difficulty])
         self.diff["fire"] *= 1 + 0.07 * mi
         self.diff["dmg"] *= 1 + 0.10 * mi
@@ -29,44 +29,53 @@ class World:
         self.hp_scale = 2.5 * 1.22 ** mi
         self.coin_scale = 1 + 0.25 * mi
         self.bullet_speed = self.diff["bullet"] * loadout.enemy_bullet_mult
-        self.theater = mission.get("theater")
+        self.tod = mission.get("time", "day")
+        self.theater = "night" if self.tod == "night" else mission.get("theater")
         self.armor_theater = ARMOR_THEATER.get(mission["theme"], "grey")
-        seed = seed if seed is not None else mission["id"] * 7919 + 13
+        seed = seed if seed is not None else (hash(mission["id"]) & 0xFFFF) * 7919 + 13
         self.rnd = random.Random(seed)
+        random.seed(seed)
         self.duration = mission["duration"]
+        self.base_scroll = levelgen.SCROLL
         length = int(self.duration * levelgen.SCROLL) + H + 2600
         self.terrain = TR.generate(mission["theme"], length, FIELD_W, seed=seed)
-        if mission.get("theater") == "night":
-            self.terrain.surface.fill((120, 118, 160), special_flags=pygame.BLEND_MULT)
+        Weather.apply_terrain(self.terrain.surface, self.tod)
         self.scroll = 0.0
         self.scroll_v = levelgen.SCROLL
         self.t = 0.0
+        self.weather = None
         self.player = Player(self, loadout)
-        self.wingman = Wingman(self, "spitfire" if loadout.id != "spitfire" else "hurricane") if loadout.wingman else None
-        self.enemies = []
-        self.ground = []
-        self.wrecks = []
-        self.decals = []
-        self.pbullets = []
-        self.ebullets = []
-        self.bombs = []
-        self.pickups = []
-        self.fx_air = []
-        self.fx_ground = []
-        self.texts = []
-        self.timers = []
+        self.weather = Weather(self, mission.get("weather", "clear"), self.tod)
+        mates = ["spitfire", "hurricane", "yak3", "p51"]
+        mates = [p for p in mates if p != loadout.id]
+        self.wingmen = [Wingman(self, mates[i], -1 if i == 0 else 1, loadout.wing_mult)
+                        for i in range(min(2, loadout.wingmen))]
+        self.enemies, self.ground, self.wrecks, self.decals = [], [], [], []
+        self.pbullets, self.ebullets, self.bombs, self.pickups = [], [], [], []
+        self.fx_air, self.fx_ground, self.texts, self.timers, self.fires = [], [], [], [], []
         self.groups = {}
         self.warn_x = []
-        from .entities import prewarm
-        kinds = {k for k, _ in mission["ground"]}
-        if "loco" in kinds:
-            kinds |= {"boxcar", "flakcar"}
+        self.extra_ground = []
+        self.objective = missions.TYPES[mission["type"]](self, mission.get("goal", {}))
+        self.objective.setup()
+        kinds = {k for k, _ in mission["ground"]} | {k for _, k, _ in self.extra_ground}
+        if "loco" in kinds or "loco_train" in kinds:
+            kinds |= {"loco", "boxcar", "flakcar"}
+        kinds.discard("loco_train")
         prewarm(kinds, self.armor_theater)
         for eid, _ in mission["air"]:
             assets.enemy(eid, self.theater)
-        Boss(self, mission["boss"])  # прогрев спрайтов босса
-        self.waves = levelgen.air_waves(mission, self.rnd)
+        if mission.get("boss"):
+            Boss(self, mission["boss"])
+        density_scale = 0.7 if mission["type"] in ("intercept", "defense") else 1.0
+        self.waves = levelgen.air_waves(mission, self.rnd, density_scale)
         self.gspawns = levelgen.ground_spawns(mission, self.terrain, self.rnd)
+        for wy, kind, p in self.extra_ground:
+            if kind == "loco_train":
+                self.gspawns.extend(levelgen.train(self.terrain, wy, self.rnd, hunt=True))
+            else:
+                self.gspawns.append((wy, kind, p))
+        self.gspawns.sort(key=lambda e: e[0])
         self.wave_i = 0
         self.g_i = 0
         self.boss = None
@@ -75,20 +84,26 @@ class World:
         self.score = 0
         self.coins = 0
         self.kills = 0
+        self.air_kills = 0
         self.spawned = 0
         self.ground_kills = 0
+        self.crates = 0
         self.combo = 0
         self.combo_t = 0.0
         self.max_combo = 0
         self.shake_amt = 0.0
-        self.strike_fx = 0.0
         self.strike_planes = []
-        self.supply_t = 40.0
-        self.banner = ("ВЫЛЕТ", mission["name"])
-        self.banner_t = 3.0
+        self.supply_t = loadout.supply or 0
+        self.banner = (missions.TYPES[mission["type"]].name.upper() + ": " + mission["name"].upper(),
+                       data_weather(mission))
+        self.banner_t = 3.2
         self.result = None
+        self.stats = {}
+        self.boss_killed = False
         self.clouds = []
-        for i in range(5):
+        ncl = {"cloudy": 9, "storm": 8, "rain": 6, "sand": 0, "fog": 3}.get(mission.get("weather"), 5)
+        self.max_clouds = ncl
+        for i in range(ncl):
             self._new_cloud(self.rnd.uniform(-60, H))
         self.flash_white = 0.0
 
@@ -101,6 +116,12 @@ class World:
 
     def shake(self, amt):
         self.shake_amt = max(self.shake_amt, amt)
+
+    def stat(self, k, v=1):
+        self.stats[k] = self.stats.get(k, 0) + v
+
+    def fire_mult(self):
+        return self.diff["fire"] * self.lo.efire_mult * (self.weather.fire_mult() if self.weather else 1.0)
 
     def popup(self, txt, x, y, col=(255, 230, 120), big=False):
         self.texts.append(Text(txt, x, y, col, big))
@@ -123,17 +144,34 @@ class World:
         self.ebullets.clear()
 
     def _new_cloud(self, y=None):
+        if not assets.clouds:
+            return
         i = self.rnd.randrange(len(assets.clouds))
         high = self.rnd.random() < 0.3
         self.clouds.append([self.rnd.uniform(-40, FIELD_W - 30), y if y is not None else -80, i,
                             self.rnd.uniform(1.3, 1.9) if not high else 2.6, high])
+
+    def _spawn_ground(self, wy, kind, p):
+        follow = None
+        if p.get("follow") == "road":
+            follow = self.terrain.road_x
+        elif p.get("follow") == "rail":
+            follow = self.terrain.rail_x
+        static = kind in ("radar", "fuel", "factory", "hangar", "flak", "bunker")
+        u = GroundUnit(self, kind, p["x"], wy, angle=p.get("angle", 0 if static else 180), speed=p.get("speed", 0),
+                       follow=follow, theater=self.armor_theater)
+        self.ground.append(u)
+        self.spawned += 1
+        if p.get("hunt") and hasattr(self.objective, "register"):
+            self.objective.register(u)
+        elif isinstance(self.objective, missions.Hunt) and kind == self.objective.kind:
+            self.objective.register(u)
 
     # ---------- основной цикл ----------
     def update(self, dt, inp, autofire=True):
         self.t += dt
         self.state_t += dt
         st = self.state
-        # прокрутка
         target_v = levelgen.SCROLL
         if self.boss is not None and self.boss.ground and self.boss.y >= self.boss.enter_y - 60:
             target_v = 0.0
@@ -144,13 +182,12 @@ class World:
         self.scroll += self.scroll_v * dt
         if self.banner_t > 0:
             self.banner_t -= dt
-        # таймеры
         for tm in self.timers[:]:
             tm[0] -= dt
             if tm[0] <= 0:
                 self.timers.remove(tm)
                 tm[1]()
-        # состояния
+        # --- состояния ---
         if st == "intro":
             if self.state_t > 1.5:
                 self.state, self.state_t = "play", 0.0
@@ -162,7 +199,10 @@ class World:
                 self.spawned += len(lst)
                 self.wave_i += 1
             if lt >= self.duration:
-                self.state, self.state_t = "warn", 0.0
+                self.state, self.state_t = ("warn" if self.m.get("boss") else "wrap"), 0.0
+        elif st == "wrap":
+            if (not self.enemies and self.state_t > 2.0) or self.state_t > 7.0:
+                self._end_mission()
         elif st == "warn":
             if self.state_t > 1.0 and self.state_t - dt <= 1.0:
                 audio.play("alarm")
@@ -178,35 +218,34 @@ class World:
         elif st == "dead":
             if self.state_t > 2.8 and self.result is None:
                 self.finish(False)
-        # наземные цели
+        if self.objective.failed and st not in ("dead", "clear"):
+            self.state, self.state_t = "dead", 0.0
+            self.banner = ("ЗАДАНИЕ ПРОВАЛЕНО", self.objective.fail_reason)
+            self.banner_t = 4.0
+            audio.music(None)
+            audio.play("fail")
+        # --- наземные цели ---
         while self.g_i < len(self.gspawns) and self.gspawns[self.g_i][0] <= self.scroll + H + 60:
             wy, kind, p = self.gspawns[self.g_i]
             self.g_i += 1
-            if st not in ("intro", "play"):
-                continue
-            follow = None
-            if p.get("follow") == "road":
-                follow = self.terrain.road_x
-            elif p.get("follow") == "rail":
-                follow = self.terrain.rail_x
-            u = GroundUnit(self, kind, p["x"], wy, angle=p.get("angle", 180), speed=p.get("speed", 0),
-                           follow=follow, theater=self.armor_theater)
-            self.ground.append(u)
-            self.spawned += 1
-        # снабжение
-        if self.lo.has("supply") and st in ("play", "boss"):
+            if st in ("intro", "play", "wrap"):
+                self._spawn_ground(wy, kind, p)
+        # --- снабжение ---
+        if self.lo.supply and st in ("play", "boss"):
             self.supply_t -= dt
             if self.supply_t <= 0:
-                self.supply_t = 40
+                self.supply_t = self.lo.supply
                 k = random.choice(("power", "repair", "strike", "medal"))
                 p = Pickup(k, random.uniform(40, FIELD_W - 40), -10)
                 p.vy = 40
                 self.pickups.append(p)
                 self.popup("СБРОС СНАБЖЕНИЯ", FIELD_W / 2, 40, (140, 220, 140))
-        # обновление объектов
+        # --- обновление объектов ---
+        self.weather.update(dt)
+        self.objective.update(dt)
         self.player.update(dt, inp, autofire)
-        if self.wingman:
-            self.wingman.update(dt, autofire or inp.held("fire"))
+        for wm in self.wingmen:
+            wm.update(dt, autofire or inp.held("fire"))
         for e in self.enemies:
             e.update(dt)
         for g in self.ground:
@@ -215,12 +254,17 @@ class World:
             self.boss.update(dt)
         for b in self.pbullets:
             b.update(dt, self)
+        wind = self.weather.wind * 0.25
         for b in self.ebullets:
             b.update(dt)
+            if wind:
+                b.x += wind * dt
             if b.y < -20 or b.y > H + 20 or b.x < -20 or b.x > FIELD_W + 20:
                 b.dead = True
         for b in self.bombs:
             b.update(dt, self)
+        for f in self.fires:
+            f.update(dt)
         for p in self.pickups:
             p.update(dt, self)
         for lst in (self.fx_air, self.fx_ground, self.texts):
@@ -236,7 +280,7 @@ class World:
         for c in self.clouds:
             c[1] += (self.scroll_v * c[3] + 6) * dt
         self.clouds = [c for c in self.clouds if c[1] < H + 40]
-        if len(self.clouds) < 5 and self.rnd.random() < dt * 0.4:
+        if len(self.clouds) < self.max_clouds and self.rnd.random() < dt * 0.4:
             self._new_cloud()
         if self.combo_t > 0:
             self.combo_t -= dt
@@ -244,24 +288,22 @@ class World:
                 self.combo = 0
         if self.shake_amt > 0:
             self.shake_amt = max(0, self.shake_amt - dt * 18)
-        if self.strike_fx > 0:
-            self.strike_fx -= dt
         for sp in self.strike_planes:
             sp[1] -= 260 * dt
         self.strike_planes = [s for s in self.strike_planes if s[1] > -80]
         if self.flash_white > 0:
             self.flash_white -= dt
         self.collide()
-        # очистка
         for e in self.enemies:
             if e.dead and e.escaped:
-                pass
+                self.objective.on_escape(e)
         self.enemies = [e for e in self.enemies if not e.dead]
         self.ground = [g for g in self.ground if not g.dead]
         self.wrecks = [w for w in self.wrecks if not w.dead]
         self.pbullets = [b for b in self.pbullets if not b.dead]
         self.ebullets = [b for b in self.ebullets if not b.dead]
         self.bombs = [b for b in self.bombs if not b.dead]
+        self.fires = [f for f in self.fires if not f.dead]
         self.pickups = [p for p in self.pickups if not p.dead]
         self.fx_air = [f for f in self.fx_air if not f.dead]
         self.fx_ground = [f for f in self.fx_ground if not f.dead]
@@ -270,24 +312,40 @@ class World:
         if len(self.fx_air) > 500:
             self.fx_air = self.fx_air[-500:]
 
+    def _end_mission(self):
+        if self.state in ("clear", "dead"):
+            return
+        if self.objective.success():
+            self.state, self.state_t = "clear", 0.0
+            self.banner = ("ЗАДАНИЕ ВЫПОЛНЕНО", "Возвращаемся на базу")
+            self.banner_t = 4.0
+            audio.music(None)
+            audio.play("victory")
+        else:
+            self.state, self.state_t = "dead", 0.0
+            self.banner = ("ЗАДАНИЕ ПРОВАЛЕНО", "Цель миссии не достигнута")
+            self.banner_t = 4.0
+            audio.music(None)
+            audio.play("fail")
+
     # ---------- столкновения и урон ----------
     def _mult(self, target, b):
         lo = self.lo
-        m = 1.0
-        if target.is_air:
-            m *= lo.air_mult
-        else:
-            m *= lo.ground_mult
+        m = lo.air_mult if target.is_air else lo.ground_mult
         if getattr(target, "armored", False):
             m *= lo.armor_mult
         if getattr(target, "heavy", False) or isinstance(target, Boss):
+            m *= lo.big_mult
+        if isinstance(target, Boss):
             m *= lo.boss_mult
+        if self.tod == "night":
+            m *= lo.night_mult
         return m
 
     def _apply(self, target, b, dmg):
-        if self.lo.has("incendiary") and not isinstance(target, Boss):
+        if self.lo.burn and not isinstance(target, Boss):
             target.burn = 3.0
-            target.burn_dps = max(target.burn_dps, b.dmg * 0.2)
+            target.burn_dps = max(target.burn_dps, b.dmg * self.lo.burn)
         if b.crit and random.random() < 0.06:
             self.popup("КРИТ!", b.x, b.y - 6, (255, 120, 80))
         if b.explosive:
@@ -305,8 +363,6 @@ class World:
                 continue
             for e in targets:
                 if e.dead or e is b.hit:
-                    continue
-                if not b.air and e.is_air:
                     continue
                 ey = e.y
                 if ey < -30:
@@ -334,12 +390,24 @@ class World:
                     self._apply(boss, b, dmg)
                     self._hit_fx(b, boss)
                     b.dead = True
+        allies = self.objective.enemy_targets()
+        if allies:
+            for b in self.ebullets:
+                for a in allies:
+                    if (b.x - a.x) ** 2 + (b.y - a.y) ** 2 < (a.r + b.r) ** 2:
+                        a.damage(b.dmg)
+                        b.dead = True
+                        break
         if not p.alive or p.intro:
             return
         hr = p.hitr
         for b in self.ebullets:
+            if b.dead:
+                continue
             rr = b.r + hr
             if (b.x - p.x) ** 2 + (b.y - p.y) ** 2 < rr * rr:
+                if p.rolling:
+                    continue
                 if p.hit(b.dmg):
                     b.dead = True
                     self.explode(p.x, p.y, "tiny", sound=False)
@@ -351,10 +419,11 @@ class World:
                 if p.hit(18 * self.diff["dmg"]):
                     e.damage(40)
         if boss is not None and not boss.ground and boss.dying <= 0:
-            if boss.hit_test(p.x, p.y, hr) is boss and p.hit(20 * self.diff["dmg"]):
-                pass
+            if boss.hit_test(p.x, p.y, hr) is boss:
+                p.hit(20 * self.diff["dmg"])
+        mr = 14
         for pk in self.pickups:
-            if (pk.x - p.x) ** 2 + (pk.y - p.y) ** 2 < 14 ** 2:
+            if (pk.x - p.x) ** 2 + (pk.y - p.y) ** 2 < mr * mr:
                 pk.dead = True
                 self.collect(pk)
 
@@ -365,8 +434,8 @@ class World:
         audio.play("hit_metal" if getattr(e, "armored", False) else "hit", 0.6)
 
     def ground_blast(self, x, y, radius, dmg):
-        self.explode(x, y, "small", sound=True)
-        self.decals.append([assets.g("crater", 7, int(x) % 50), y, x])
+        self.explode(x, y, "small" if radius > 14 else "tiny", sound=True)
+        self.decals.append([assets.g("crater", 7 if radius > 14 else 4, int(x) % 50), y, x])
         for g in self.ground:
             if not g.dead and (g.x - x) ** 2 + (g.y - y) ** 2 < (radius + g.r) ** 2:
                 g.damage(dmg * self.lo.ground_mult * (self.lo.armor_mult if g.armored else 1))
@@ -386,7 +455,6 @@ class World:
         p.strikes -= 1
         p.invuln = max(p.invuln, 1.2)
         audio.play("strike")
-        self.strike_fx = 1.2
         self.flash_white = 0.15
         for i in range(3):
             self.strike_planes.append([FIELD_W * (0.25 + i * 0.25), H + 40 + abs(i - 1) * 30])
@@ -394,9 +462,8 @@ class World:
         dmg = self.lo.dmg * 12 * self.lo.strike_dmg + 40
         for i in range(10):
             def boom(i=i):
-                x = random.uniform(20, FIELD_W - 20)
-                y = random.uniform(30, H - 40)
-                self.explode(x, y, random.choice(("small", "mid")), sound=(i % 3 == 0))
+                self.explode(random.uniform(20, FIELD_W - 20), random.uniform(30, H - 40),
+                             random.choice(("small", "mid")), sound=(i % 3 == 0))
             self.later(0.25 + i * 0.07, boom)
 
         def hit_all():
@@ -410,8 +477,8 @@ class World:
     # ---------- события ----------
     def on_kill(self, e):
         self.kills += 1
-        self.combo = min(self.combo + 1, 99)
-        self.combo_t = 1.6
+        self.combo = min(self.combo + 1, 999)
+        self.combo_t = self.lo.combo_window
         self.max_combo = max(self.max_combo, self.combo)
         mult = 1 + min(self.combo, 30) // 6
         sc = e.d["score"] * mult
@@ -424,34 +491,33 @@ class World:
                 size = "big"
                 self.later(0.2, lambda: self.explode(e.x + 10, e.y - 6, "mid"))
             self.wrecks.append(Wreck(self, e))
+        else:
+            self.air_kills += 1
+        self.objective.on_kill(e)
         self.explode(e.x, e.y, size, ground=not e.is_air)
         if mult > 1:
             self.popup(f"{sc}", e.x, e.y - 12, (255, 210, 90))
-        # монеты
         val = e.d["coins"] * self.diff["coins"] * self.coin_scale
-        n_gold = int(val // 10)
+        n_gold = min(8, int(val // 10))
         rest = val - n_gold * 10
-        n_gold = min(n_gold, 8)
         for i in range(n_gold):
             self.pickups.append(Pickup("coin", e.x + random.uniform(-6, 6), e.y + random.uniform(-6, 6), 10))
         if rest >= 3 or n_gold == 0:
             self.pickups.append(Pickup("silver", e.x, e.y, max(3, int(rest))))
-        # бонусы
         dm = self.lo.drop_mult
-        r = random.random()
-        chance = (0.25 if big else 0.05) * dm
-        if r < chance:
+        if random.random() < (0.25 if big else 0.05) * dm:
             k = random.choices(("power", "repair", "strike", "medal"), (4, 3, 1, 2))[0]
-            if k == "power" and self.player.power >= 2:
+            if k == "power" and self.player.power >= self.lo.power_max:
                 k = "medal"
             self.pickups.append(Pickup(k, e.x, e.y))
-        # формация уничтожена целиком
+        if random.random() < (0.07 if big else 0.006) * dm:
+            self.pickups.append(Pickup("crate", e.x, e.y))
         g = getattr(e, "group", None)
         if g is not None and g in self.groups:
             self.groups[g] -= 1
             if self.groups[g] <= 0:
                 del self.groups[g]
-                k = "power" if self.player.power < 2 else "medal"
+                k = "power" if self.player.power < self.lo.power_max else "medal"
                 self.pickups.append(Pickup(k, e.x, e.y))
                 self.popup("ЗВЕНО УНИЧТОЖЕНО", e.x, e.y - 20, (140, 220, 255))
 
@@ -464,15 +530,22 @@ class World:
     def on_boss_dead(self, boss):
         self.score += 20000
         self.kills += 1
+        self.boss_killed = True
         for _ in range(25):
-            self.pickups.append(Pickup("coin", boss.x + random.uniform(-40, 40), boss.y + random.uniform(-30, 30), 20))
+            self.pickups.append(Pickup("coin", boss.x + random.uniform(-40, 40), boss.y + random.uniform(-30, 30),
+                                       20 + self.level))
         self.pickups.append(Pickup("medal", boss.x, boss.y))
+        self.crates += 1
+        self.popup("+ТРОФЕЙНЫЙ ЯЩИК", boss.x, boss.y - 30, (240, 200, 120), big=True)
         self.boss = None
-        self.state, self.state_t = "clear", 0.0
-        self.banner = ("ЦЕЛЬ УНИЧТОЖЕНА", "Миссия выполнена!")
-        self.banner_t = 4.0
-        audio.music(None)
-        audio.play("victory")
+        if self.objective.success():
+            self.state, self.state_t = "clear", 0.0
+            self.banner = ("ЦЕЛЬ УНИЧТОЖЕНА", "Миссия выполнена!")
+            self.banner_t = 4.0
+            audio.music(None)
+            audio.play("victory")
+        else:
+            self._end_mission()
 
     def player_dead(self):
         p = self.player
@@ -487,12 +560,11 @@ class World:
         p = self.player
         k = pk.kind
         if k in ("coin", "silver"):
-            v = pk.value * self.lo.coin_mult
-            self.coins += v
+            self.coins += pk.value * self.lo.coin_mult
             self.score += int(pk.value * 5)
             audio.play("coin", 0.5)
         elif k == "power":
-            if p.power < 2:
+            if p.power < self.lo.power_max:
                 p.power += 1
                 self.popup("УСИЛЕНИЕ!", p.x, p.y - 20, (255, 120, 100))
             else:
@@ -500,8 +572,7 @@ class World:
                 self.popup("+2000", p.x, p.y - 20)
             audio.play("power")
         elif k == "repair":
-            heal = p.lo.max_hp * 0.25 * p.lo.repair_mult
-            p.hp = min(p.lo.max_hp, p.hp + heal)
+            p.hp = min(p.lo.max_hp, p.hp + p.lo.max_hp * 0.25 * p.lo.repair_mult)
             self.popup("РЕМОНТ", p.x, p.y - 20, (120, 230, 120))
             audio.play("repair")
         elif k == "strike":
@@ -512,21 +583,39 @@ class World:
             self.score += 5000
             self.popup("+5000", p.x, p.y - 20, (255, 230, 120))
             audio.play("power")
+        elif k == "crate":
+            self.crates += 1
+            self.popup("ТРОФЕЙНЫЙ ЯЩИК!", p.x, p.y - 20, (240, 200, 120))
+            audio.play("buy")
 
     def finish(self, victory):
         p = self.player
+        if victory and self.m.get("boss") and not self.boss_killed:
+            victory = False
+        victory = victory and self.objective.success()
         dmg_frac = p.dmg_taken_total / max(1.0, p.lo.max_hp)
         ratio = self.kills / max(1, self.spawned + (1 if victory else 0))
         stars = 0
+        bonus = False
         if victory:
-            stars = 1 + (ratio >= 0.6) + (dmg_frac <= 0.5)
-        reward = 0
-        if victory:
-            reward = self.m["reward"] * (0.6 + 0.2 * stars) * self.lo.reward_mult * self.diff["coins"]
+            bonus = self.objective.bonus()
+            stars = 1 + bonus + (dmg_frac <= 0.5)
+        reward = self.m["reward"] * (0.6 + 0.2 * stars) * self.diff["coins"] if victory else 0
+        st = dict(self.stats)
+        st["air"] = self.air_kills
+        st["ground"] = self.ground_kills
+        st["kills"] = self.kills
+        st["best_combo"] = self.max_combo
+        if victory and p.dmg_taken_total <= 0.01:
+            st["flawless"] = 1
+        if victory and isinstance(self.objective, missions.Escort) and bonus:
+            st["escort_full"] = 1
+        if self.boss_killed:
+            st["bosses"] = 1
         self.result = dict(victory=victory, score=self.score, coins=int(self.coins), reward=int(reward),
-                           kills=self.kills, spawned=self.spawned, ratio=ratio, stars=stars,
+                           kills=self.kills, spawned=self.spawned, ratio=ratio, stars=stars, bonus=bonus,
                            dmg_frac=dmg_frac, ground=self.ground_kills, combo=self.max_combo,
-                           mission=self.m["id"], time=self.t)
+                           mission=self.m["id"], time=self.t, crates=self.crates, stats=st)
 
     # ---------- отрисовка ----------
     def draw(self, s):
@@ -544,20 +633,20 @@ class World:
                 g.draw(s)
         if self.boss is not None and self.boss.ground:
             self.boss.draw(s)
+        self.objective.draw_ground(s)
+        self.weather.draw_ground(s)
         for b in self.bombs:
             b.draw(s)
-        # тени облаков
         for c in self.clouds:
-            sh = assets.cloud_shadows[c[2]]
-            s.blit(sh, (int(c[0] + 26), int(c[1] + 34)))
+            s.blit(assets.cloud_shadows[c[2]], (int(c[0] + 26), int(c[1] + 34)))
         off = (10, 16)
         for e in self.enemies:
             e.draw_shadow(s, off)
         if self.boss is not None and not self.boss.ground:
             self.boss.draw_shadow(s, off)
         self.player.draw_shadow(s, off)
-        if self.wingman:
-            self.wingman.draw_shadow(s, off)
+        for wm in self.wingmen:
+            wm.draw_shadow(s, off)
         for c in self.clouds:
             if not c[4]:
                 s.blit(assets.clouds[c[2]], (int(c[0]), int(c[1])))
@@ -567,35 +656,51 @@ class World:
             e.draw(s)
         if self.boss is not None and not self.boss.ground:
             self.boss.draw(s)
+        self.objective.draw_air(s)
+        self.weather.draw_fog(s)
+        # Метки целей и полосы прочности
+        for e in self.enemies + self.ground:
+            if e.dead or not -20 < e.y < H + 10:
+                continue
+            if getattr(e, "target_mark", False):
+                r = int(e.r + 5)
+                col = (255, 220, 70) if int(self.t * 4) % 2 else (255, 160, 40)
+                x, y = int(e.x), int(e.y)
+                for sx in (-1, 1):
+                    for sy in (-1, 1):
+                        s.fill(col, (x + sx * r - (3 if sx > 0 else 0), y + sy * r, 4, 1))
+                        s.fill(col, (x + sx * r, y + sy * r - (3 if sy > 0 else 0), 1, 4))
+            if self.lo.hpbars and e.hp < e.max_hp:
+                w = int(e.r * 1.6)
+                s.fill((0, 0, 0), (int(e.x - w / 2) - 1, int(e.y - e.r - 6) - 1, w + 2, 4))
+                s.fill((220, 60, 50), (int(e.x - w / 2), int(e.y - e.r - 6), max(1, int(w * e.hp / e.max_hp)), 2))
         for b in self.pbullets:
             b.draw(s)
-        if self.wingman:
-            self.wingman.draw(s)
+        for wm in self.wingmen:
+            wm.draw(s)
         self.player.draw(s)
         for b in self.ebullets:
             spr = b.sprite()
             s.blit(spr, (int(b.x - spr.get_width() / 2), int(b.y - spr.get_height() / 2)))
         for f in self.fx_air:
             f.draw(s)
-        # самолёты авиаудара
         for x, y in self.strike_planes:
             spr = assets.player["mosquito"].get(0, int(self.t * 30))
             big = pygame.transform.scale(spr, (spr.get_width() * 2, spr.get_height() * 2))
-            s.blit(assets.player["mosquito"].shadow, (int(x - 10 + 30), int(y + 40)))
+            s.blit(assets.player["mosquito"].shadow, (int(x + 20), int(y + 40)))
             s.blit(big, (int(x - big.get_width() / 2), int(y - big.get_height() / 2)))
         for c in self.clouds:
             if c[4]:
                 s.blit(assets.clouds_high[c[2]], (int(c[0]), int(c[1])))
-        # предупреждения
+        self.weather.draw_top(s)
         for x, tl in self.warn_x:
             if int(tl * 8) % 2:
                 font.BIG.draw(s, "!", x, H - 26, (255, 80, 60), align="center")
                 font.FONT.draw(s, "РАКЕТОПЛАН", x, H - 10, (255, 120, 90), align="center")
-        if self.lo.has("radar"):
+        if self.lo.warn:
             for e in self.enemies:
-                if e.y < -4 and e.y > -120:
-                    a = int(self.t * 6) % 2
-                    col = (120, 255, 140) if a else (60, 180, 80)
+                if -120 < e.y < -4:
+                    col = (120, 255, 140) if int(self.t * 6) % 2 else (60, 180, 80)
                     x = max(6, min(FIELD_W - 6, int(e.x)))
                     pygame.draw.polygon(s, col, [(x - 3, 3), (x + 3, 3), (x, 8)])
         for tx in self.texts:
@@ -603,22 +708,27 @@ class World:
         if self.flash_white > 0:
             ov = pygame.Surface((FIELD_W, H))
             ov.fill((255, 255, 240))
-            ov.set_alpha(int(200 * self.flash_white / 0.15))
+            ov.set_alpha(int(200 * min(1, self.flash_white / 0.15)))
             s.blit(ov, (0, 0))
-        # полоса здоровья босса
         if self.boss is not None and self.boss.y > -60:
-            b = self.boss
             from .. import ui
+            b = self.boss
             ui.bar(s, 20, 8, FIELD_W - 40, 5, b.frac(), (220, 60, 50), segments=10)
             font.FONT.draw(s, b.name, FIELD_W // 2, 16, (255, 230, 200), align="center")
-        # баннер
         if self.banner_t > 0:
             a, b = self.banner
             y = H // 2 - 40
             band = pygame.Surface((FIELD_W, 44), pygame.SRCALPHA)
             band.fill((0, 0, 0, 150))
             s.blit(band, (0, y - 6))
-            col = (255, 80, 60) if a.startswith("ВНИМ") or a.startswith("САМ") else (255, 220, 90)
+            bad = a.startswith(("ВНИМ", "САМ", "ЗАДАНИЕ ПРОВ"))
+            col = (255, 80, 60) if bad else (255, 220, 90)
             if not a.startswith("ВНИМ") or int(self.banner_t * 4) % 2:
-                font.BIG.draw(s, a, FIELD_W // 2, y, col, align="center")
+                f = font.BIG if font.BIG.size(a)[0] < FIELD_W - 8 else font.FONT
+                f.draw(s, a, FIELD_W // 2, y, col, align="center")
             font.FONT.draw(s, b, FIELD_W // 2, y + 22, (230, 230, 220), align="center")
+
+
+def data_weather(m):
+    from ..campaign_data import WEATHER, TIMES
+    return f"{TIMES[m.get('time', 'day')]} · {WEATHER[m.get('weather', 'clear')]}"

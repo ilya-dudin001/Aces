@@ -6,6 +6,7 @@ from .. import ui, font, assets, data
 from ..config import W, H, FIELD_X, FIELD_R
 from ..icons_proxy import get as icon
 from ..util import fmt_money, shade
+from .world import data_weather
 
 
 def _plate(w, h, seed=0):
@@ -37,7 +38,7 @@ class HUD:
             ui.panel(surf, (6, 6, surf.get_width() - 12, H - 12), "olive")
         ui.panel(self.left, (12, 12, FIELD_X - 24, 86), "dark")
         ui.panel(self.right, (12, 12, W - FIELD_R - 24, 112), "dark")
-        ui.panel(self.right, (12, 130, W - FIELD_R - 24, 150), "dark")
+        ui.panel(self.right, (12, 130, W - FIELD_R - 24, 196), "dark")
 
     def draw(self, s):
         w = self.w
@@ -68,23 +69,41 @@ class HUD:
         if p.strikes == 0:
             font.FONT.draw(s, "НЕТ", L, y + 5, ui.DGREY)
         y += 22
-        if lo.has("wep"):
-            font.FONT.draw(s, "ФОРСАЖ [SHIFT]", L, y, ui.GREY)
-            ui.bar(s, L, y + 10, FIELD_X - 32, 5, p.wep, (120, 180, 255) if not p.wep_on else (255, 255, 255))
-            y += 22
+        font.FONT.draw(s, "ФОРСАЖ [SHIFT]", L, y, ui.GREY)
+        ui.bar(s, L, y + 10, FIELD_X - 32, 4, p.wep / lo.wep_cap, (120, 180, 255) if not p.wep_on else (255, 255, 255))
+        y += 18
+        font.FONT.draw(s, "БОЧКА [C]", L, y, ui.GREY)
+        rc = 1 - p.roll_cd / lo.roll_cd if lo.roll_cd else 1
+        ui.bar(s, L, y + 10, FIELD_X - 32, 4, rc, ui.GREEN if rc >= 1 else ui.DGREY)
+        y += 18
+        if lo.shield:
+            font.FONT.draw(s, "ЩИТ", L, y, ui.GREY)
+            ui.pips(s, FIELD_X - 16 - 7 * lo.shield, y, p.shield, lo.shield, ui.BLUE, size=5)
+            y += 12
         font.FONT.draw(s, data.SPECIAL_NAMES[lo.special].upper(), L, y, ui.GREY)
-        ui.pips(s, L, y + 10, lo.special_lv, 5, ui.ORANGE, size=5)
-        y += 24
-        font.FONT.draw(s, "МОДУЛИ", L, y, ui.GREY)
+        ui.pips(s, FIELD_X - 16 - 7 * 5, y, lo.special_lv, 5, ui.ORANGE, size=5)
+        y += 12
+        if lo.heavy:
+            from .. import parts_data
+            hp = parts_data.PART_BY_ID[lo.equip["heavy"]]
+            font.FONT.draw(s, hp["name"].upper()[:22], L, y, ui.ORANGE)
+            y += 12
+        y += 2
+        font.FONT.draw(s, "ОСНАЩЕНИЕ", L, y, ui.GREY)
         y += 10
-        mods = list(lo.mods)
-        for i, mid in enumerate(mods):
-            s.blit(icon(data.MODULE_BY_ID[mid]["icon"]), (L - 2 + (i % 8) * 18, y + (i // 8) * 18))
-        if not mods:
-            font.FONT.draw(s, "—", L, y + 4, ui.DGREY)
+        from .. import parts_data
+        for i, cat in enumerate(parts_data.CATEGORIES):
+            pid = lo.equip.get(cat["id"])
+            x = L - 2 + (i % 9) * 16
+            if pid:
+                part = parts_data.PART_BY_ID[pid]
+                s.fill(parts_data.RARITY[part["rarity"]]["col"], (x, y + 16, 15, 1))
+                s.blit(icon(part["icon"]), (x, y))
+            else:
+                s.fill((40, 42, 40), (x + 2, y + 2, 12, 12))
         # подсказка управления
         hy = H - 52
-        for line in ("СТРЕЛКИ/WASD - ПОЛЁТ", "X - АВИАУДАР", "ESC - ПАУЗА"):
+        for line in ("СТРЕЛКИ/WASD - ПОЛЁТ", "X - АВИАУДАР  C - БОЧКА", "ESC - ПАУЗА"):
             font.FONT.draw(s, line, FIELD_X // 2, hy, ui.DGREY, shadow=None, align="center")
             hy += 10
         # ---- правая панель ----
@@ -102,26 +121,30 @@ class HUD:
             col = ui.YELLOW if mult > 1 else ui.WHITE
             font.FONT.draw(s, f"{w.combo} × {mult}", R + RW, 92, col, align="right")
             ui.bar(s, R, 104, RW, 3, w.combo_t / 1.6, ui.YELLOW)
-        # миссия и прогресс
+        # миссия, цель и прогресс
         font.FONT.draw(s, f"МИССИЯ {self.m['id']}", R, 138, ui.YELLOW)
         lines = font.FONT.wrap(self.m["name"].upper(), RW)
         for i, ln in enumerate(lines[:2]):
             font.FONT.draw(s, ln, R, 150 + i * 10, ui.WHITE)
+        y = 174
+        for text, frac in w.objective.hud():
+            if text:
+                font.FONT.draw(s, text, R, y, ui.YELLOW if text.startswith("ЦЕЛЬ") else ui.WHITE)
+                y += 10
+            if frac is not None:
+                ui.bar(s, R, y, RW, 4, frac, ui.GREEN if frac >= 0.999 else ui.ORANGE)
+                y += 8
         prog = min(1.0, max(0.0, (w.t - 1.5) / w.duration))
-        if w.state in ("warn", "boss", "clear"):
+        if w.state in ("warn", "boss", "clear", "wrap"):
             prog = 1.0
-        bx, by, bh = R + RW // 2 - 4, 176, 90
-        s.fill(ui.BLACK, (bx - 1, by - 1, 10, bh + 2))
-        s.fill((30, 34, 30), (bx, by, 8, bh))
-        fh = int(bh * prog)
-        s.fill((110, 160, 90), (bx, by + bh - fh, 8, fh))
-        for k in range(0, bh, 10):
-            s.fill(ui.BLACK, (bx - 3, by + k, 3, 1))
-        # символ босса на вершине
-        s.blit(icon("ace" if w.state in ("boss", "warn") else "star_off"), (bx - 4, by - 20))
-        s.blit(icon("wingman"), (bx - 4, by + bh - fh - 8))
-        font.FONT.draw(s, f"{int(prog * 100)}%", R + RW, by + bh - 8, ui.GREY, align="right")
+        font.FONT.draw(s, "МАРШРУТ", R, 262, ui.GREY)
+        font.FONT.draw(s, f"{int(prog * 100)}%", R + RW, 262, ui.GREY, align="right")
+        ui.bar(s, R, 272, RW, 5, prog, (110, 160, 90), segments=10)
+        font.FONT.draw(s, data_weather(self.m).upper(), R + RW // 2, 284, ui.GREY, align="center")
+        if w.crates:
+            s.blit(icon("crate"), (R, 296))
+            font.FONT.draw(s, f"× {w.crates}", R + 20, 300, ui.YELLOW)
         # сложность и звёзды
-        font.FONT.draw(s, w.diff["name"].upper(), R + RW // 2, 296, ui.GREY, align="center")
-        if w.lo.has("supply"):
-            font.FONT.draw(s, f"СНАБЖЕНИЕ {int(w.supply_t)}", R + RW // 2, 310, (140, 220, 140), align="center")
+        font.FONT.draw(s, w.diff["name"].upper(), R + RW, 300, ui.GREY, align="right")
+        if w.lo.supply:
+            font.FONT.draw(s, f"СНАБЖЕНИЕ {int(w.supply_t)}", R + RW // 2, 314, (140, 220, 140), align="center")

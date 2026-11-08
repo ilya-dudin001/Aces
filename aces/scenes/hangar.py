@@ -34,18 +34,19 @@ def hangar_bg():
 
 def stat_rows(p, lo=None):
     """Значения характеристик для сравнительных шкал."""
-    maxv = dict(hp=220, speed=180, fire=230, rof=15, slots=4)
+    maxv = dict(hp=220, speed=180, fire=230, rof=15, agi=1.4)
     fire = p["dmg"] * p["rof"]
     rows = [("Броня", p["hp"], lo.max_hp if lo else p["hp"], maxv["hp"], ui.GREEN),
             ("Скорость", p["speed"], lo.speed if lo else p["speed"], maxv["speed"], ui.BLUE),
             ("Огневая мощь", fire, lo.dmg * lo.rof if lo else fire, maxv["fire"], ui.RED),
             ("Скорострельность", p["rof"], lo.rof if lo else p["rof"], maxv["rof"], ui.ORANGE),
-            ("Слоты модулей", p["slots"], p["slots"], maxv["slots"], ui.YELLOW)]
+            ("Манёвренность", p["agility"] * 100, (lo.accel / lo.speed / 5 * 100) if lo else p["agility"] * 100,
+             maxv["agi"] * 100, ui.YELLOW)]
     return rows
 
 
-def draw_plane_big(s, pid, cx, cy, t, k=4, bank=0):
-    sp = assets.player[pid]
+def draw_plane_big(s, pid, cx, cy, t, k=4, bank=0, skin=None):
+    sp = assets.plane(pid, skin)
     img = sp.get(bank, int(t * 30))
     big = pygame.transform.scale(img, (img.get_width() * k, img.get_height() * k))
     sh = pygame.transform.scale(sp.shadow, (sp.shadow.get_width() * k, sp.shadow.get_height() * k))
@@ -72,7 +73,7 @@ class HangarScene(Scene):
         return data.PLANES[self.sel]
 
     def unlocked(self, p):
-        return self.app.save.max_mission_done() >= p["unlock"]
+        return self.app.save.missions_done() >= p["unlock"]
 
     def action(self):
         sv = self.app.save
@@ -84,7 +85,7 @@ class HangarScene(Scene):
             self.say(f"{p['short']} ГОТОВ К ВЫЛЕТУ")
         elif not self.unlocked(p):
             audio.play("deny")
-            self.say(f"ОТКРОЕТСЯ ПОСЛЕ МИССИИ {p['unlock']}")
+            self.say(f"НУЖНО ПРОЙТИ МИССИЙ: {p['unlock']}")
         elif sv.spend(p["price"]):
             sv.d["planes"].append(p["id"])
             sv.d["selected"] = p["id"]
@@ -120,7 +121,9 @@ class HangarScene(Scene):
             elif k == "work":
                 self.goto_work()
             elif k == "mods":
-                self.app.switch(ModulesScene(self.app, self.plane()["id"]))
+                self.goto(EquipmentSceneRef, "СНАЧАЛА КУПИТЕ САМОЛЁТ")
+            elif k == "skin":
+                self.goto(SkinsScene, "СНАЧАЛА КУПИТЕ САМОЛЁТ")
             elif k == "back":
                 self.back()
         if inp.pressed("confirm"):
@@ -129,6 +132,8 @@ class HangarScene(Scene):
             self.goto_work()
         if inp.pressed("back"):
             self.back()
+        if inp.pressed("alt"):
+            self.goto(SkinsScene, "СНАЧАЛА КУПИТЕ САМОЛЁТ")
 
     def goto_work(self):
         p = self.plane()
@@ -138,6 +143,17 @@ class HangarScene(Scene):
         else:
             audio.play("deny")
             self.say("СНАЧАЛА КУПИТЕ САМОЛЁТ")
+
+    def goto(self, cls, err):
+        p = self.plane()
+        if self.app.save.owns(p["id"]):
+            audio.play("click")
+            back = self.back_to
+            pid = p["id"]
+            self.app.switch(cls(self.app, pid, back_to=lambda app: HangarScene(app, pid, back)))
+        else:
+            audio.play("deny")
+            self.say(err)
 
     def back(self):
         audio.play("click")
@@ -187,14 +203,14 @@ class HangarScene(Scene):
         for k in range(-3, 4):
             s.fill((70, 72, 60), (pr.centerx + k * 30, pr.top + 6, 1, pr.height - 12))
         pygame.draw.circle(s, (200, 170, 60), (pr.centerx, pr.centery + 6), 70, 1)
-        draw_plane_big(s, p["id"], pr.centerx, pr.centery + 6, self.t, 4)
+        draw_plane_big(s, p["id"], pr.centerx, pr.centery + 6, self.t, 4, skin=sv.skin_of(p["id"]))
         if not sv.owns(p["id"]) and not self.unlocked(p):
             ov = pygame.Surface(pr.size, pygame.SRCALPHA)
             ov.fill((0, 0, 0, 120))
             s.blit(ov, pr.topleft)
             s.blit(icon("lock", 3), (pr.centerx - 24, pr.centery - 24))
-            font.FONT.draw(s, f"ОТКРОЕТСЯ ПОСЛЕ МИССИИ {p['unlock']}", pr.centerx, pr.bottom - 18, ui.RED,
-                           align="center")
+            font.FONT.draw(s, f"ПРОЙДИТЕ МИССИЙ: {sv.missions_done()}/{p['unlock']}", pr.centerx, pr.bottom - 18,
+                           ui.RED, align="center")
         font.BIG.draw(s, p["short"], pr.left + 8, pr.top + 8, ui.YELLOW)
         font.FONT.draw(s, p["nation"].upper(), pr.left + 8, pr.top + 26, ui.GREY)
         font.FONT.draw(s, f"ТИР {p['tier']}", pr.right - 8, pr.top + 8, ui.WHITE, align="right")
@@ -227,6 +243,11 @@ class HangarScene(Scene):
         font.FONT.draw(s, "СПЕЦ:", sr.left + 8, y + 13, ui.GREY)
         font.FONT.draw(s, data.SPECIAL_NAMES[p["special"]], sr.right - 8, y + 13, ui.WHITE, align="right")
         font.FONT.draw(s, "АВИАУДАРЫ:", sr.left + 8, y + 24, ui.GREY)
+        font.FONT.draw(s, "ОКРАСОК:", sr.left + 8, y + 35, ui.GREY)
+        from .. import skins_data
+        sk = skins_data.skins_for(p["id"])
+        font.FONT.draw(s, f"{sum(1 for k in sk if sv.skin_owned(p['id'], k['id']))}/{len(sk)}", sr.right - 8, y + 35,
+                       ui.WHITE, align="right")
         font.FONT.draw(s, str(p["strikes"]), sr.right - 8, y + 24, ui.WHITE, align="right")
         # --- кнопки ---
         br = pygame.Rect(436, 236, W - 442, H - 258)
@@ -243,21 +264,22 @@ class HangarScene(Scene):
             st = "disabled"
         for i, (txt, key, stt, ic) in enumerate(((t1, "act", st, "coin" if not owned else "star"),
                                                 ("МАСТЕРСКАЯ", "work", "normal" if owned else "disabled", "engine"),
-                                                ("МОДУЛИ", "mods", "normal" if owned else "disabled", "sync"),
+                                                ("ОСНАЩЕНИЕ", "mods", "normal" if owned else "disabled", "gear"),
+                                                ("ОКРАСКА", "skin", "normal" if owned else "disabled", "paint"),
                                                 ("НАЗАД", "back", "normal", None))):
-            r = pygame.Rect(br.left + 8, br.top + 8 + i * 24, br.width - 16, 20)
+            r = pygame.Rect(br.left + 6, br.top + 5 + i * 19, br.width - 12, 17)
             ui.button(s, r, txt, stt, icon=ic)
             self.hit.add(r, key)
         if self.msg_t > 0:
             ui.panel(s, (184, 206, 242, 20), "red", rivets=False)
             font.FONT.draw(s, self.msg, 305, 212, ui.WHITE, align="center")
-        bottom_hint(s, "ВВЕРХ/ВНИЗ - ВЫБОР  ENTER - КУПИТЬ/ВЫБРАТЬ  E - МАСТЕРСКАЯ  ESC - НАЗАД")
+        bottom_hint(s, "ВВЕРХ/ВНИЗ - ВЫБОР  ENTER - КУПИТЬ/ВЫБРАТЬ  E - МАСТЕРСКАЯ  TAB - ОКРАСКА  ESC - НАЗАД")
 
 
 class WorkshopScene(Scene):
     music = "hangar"
 
-    def __init__(self, app, plane_id=None):
+    def __init__(self, app, plane_id=None, back_to=None):
         super().__init__(app)
         sv = app.save
         self.owned = [p["id"] for p in data.PLANES if sv.owns(p["id"])]
@@ -412,7 +434,7 @@ class WorkshopScene(Scene):
         lo = Loadout(sv, self.pid)
         cr = pygame.Rect(312, 264, W - 318, H - 286)
         ui.panel(s, cr, "dark")
-        draw_plane_big(s, self.pid, cr.left + 38, cr.centery, self.t, 2)
+        draw_plane_big(s, self.pid, cr.left + 38, cr.centery, self.t, 2, skin=sv.skin_of(self.pid))
         stats = [("Броня", f"{int(lo.max_hp)}"), ("Скорость", f"{int(lo.speed)}"),
                  ("Урон", f"{lo.dmg:.1f}"), ("Темп", f"{lo.rof:.1f}/с"), ("Потоков", f"{lo.streams}"),
                  ("Крит", f"{int(lo.crit * 100)}%"), ("Авиаудары", f"{lo.strikes}"),
@@ -428,94 +450,87 @@ class WorkshopScene(Scene):
         bottom_hint(s, "ВВЕРХ/ВНИЗ - ВЕТКА  ENTER - УЛУЧШИТЬ  Q/E - САМОЛЁТ  ESC - НАЗАД")
 
 
-class ModulesScene(Scene):
+class EquipmentSceneRef:
+    """Ленивая ссылка на экран оснащения (избегаем циклического импорта)."""
+
+    def __new__(cls, app, pid, back_to=None):
+        from .equipment import EquipmentScene
+        return EquipmentScene(app, pid, back_to=back_to)
+
+
+class SkinsScene(Scene):
     music = "hangar"
 
-    def __init__(self, app, plane_id=None):
+    def __init__(self, app, plane_id, back_to=None):
         super().__init__(app)
-        sv = app.save
-        self.owned = [p["id"] for p in data.PLANES if sv.owns(p["id"])]
-        pid = plane_id or sv.d["selected"]
-        self.pi = self.owned.index(pid) if pid in self.owned else 0
-        self.sel = 0
-        self.cols = 6
+        from .. import skins_data
+        self.pid = plane_id
+        self.skins = skins_data.skins_for(plane_id)
+        cur = app.save.skin_of(plane_id)
+        ids = [k["id"] for k in self.skins]
+        self.sel = ids.index(cur) if cur in ids else 0
         self.hit = ui.Hit()
+        self.back_to = back_to
         self.msg = ""
         self.msg_t = 0
 
-    @property
-    def pid(self):
-        return self.owned[self.pi]
-
-    def say(self, m):
-        self.msg, self.msg_t = m, 2.0
-
-    def unlocked(self, m):
-        return self.app.save.max_mission_done() >= m["unlock"]
+    def cond(self, sk):
+        """(выполнено, текст условия)."""
+        from .. import campaign_data as C, pilot_data
+        sv = self.app.save
+        kind = sk["unlock"][0]
+        if kind == "coins":
+            return True, f"Цена: {fmt_money(sk['unlock'][1])}" if sk["unlock"][1] else "Доступна"
+        if kind == "stars":
+            _, cid, need = sk["unlock"]
+            have = C.chapter_stars(sv, cid)
+            return have >= need, f"Звёзд в главе {cid}: {min(have, need)}/{need}"
+        if kind == "ach":
+            a = pilot_data.ACH_BY_ID[sk["unlock"][1]]
+            return a["id"] in sv.d["ach"], f"Достижение «{a['name']}»: {a['desc']}"
+        return False, ""
 
     def act(self):
         sv = self.app.save
-        m = data.MODULES[self.sel]
-        p = data.PLANE_BY_ID[self.pid]
-        eq = sv.equipped(self.pid)
-        if m["id"] not in sv.d["modules"]:
-            if not self.unlocked(m):
-                audio.play("deny")
-                self.say(f"ОТКРОЕТСЯ ПОСЛЕ МИССИИ {m['unlock']}")
-            elif sv.spend(m["price"]):
-                sv.d["modules"].append(m["id"])
-                if len(eq) < p["slots"]:
-                    eq.append(m["id"])
-                    sv.set_equipped(self.pid, eq)
-                    self.say("КУПЛЕНО И УСТАНОВЛЕНО")
-                else:
-                    self.say("КУПЛЕНО. НЕТ СВОБОДНЫХ СЛОТОВ")
-                sv.write()
-                audio.play("buy")
-            else:
-                audio.play("deny")
-                self.say("НЕДОСТАТОЧНО МОНЕТ")
-        elif m["id"] in eq:
-            eq.remove(m["id"])
-            sv.set_equipped(self.pid, eq)
-            sv.write()
-            audio.play("click")
-            self.say("МОДУЛЬ СНЯТ")
-        elif len(eq) < p["slots"]:
-            eq.append(m["id"])
-            sv.set_equipped(self.pid, eq)
+        sk = self.skins[self.sel]
+        key = f"{self.pid}:{sk['id']}"
+        if sv.skin_owned(self.pid, sk["id"]):
+            sv.d["skin_sel"][self.pid] = sk["id"]
             sv.write()
             audio.play("buy")
-            self.say("МОДУЛЬ УСТАНОВЛЕН")
+            self.msg, self.msg_t = "ОКРАСКА ВЫБРАНА", 2
+            return
+        ok, _ = self.cond(sk)
+        if sk["unlock"][0] == "coins":
+            if sv.spend(sk["unlock"][1]):
+                sv.give_skin(key)
+                sv.d["skin_sel"][self.pid] = sk["id"]
+                sv.write()
+                audio.play("buy")
+                self.msg, self.msg_t = "КУПЛЕНО!", 2
+            else:
+                audio.play("deny")
+                self.msg, self.msg_t = "НЕДОСТАТОЧНО МОНЕТ", 2
+        elif ok:
+            sv.give_skin(key)
+            sv.d["skin_sel"][self.pid] = sk["id"]
+            sv.write()
+            audio.play("buy")
+            self.msg, self.msg_t = "ОКРАСКА ПОЛУЧЕНА!", 2
         else:
             audio.play("deny")
-            self.say("ВСЕ СЛОТЫ ЗАНЯТЫ — СНИМИТЕ МОДУЛЬ")
+            self.msg, self.msg_t = "УСЛОВИЕ НЕ ВЫПОЛНЕНО", 2
 
     def update(self, dt, inp):
-        n = len(data.MODULES)
-        c = self.cols
-        if inp.pressed("left"):
+        n = len(self.skins)
+        if inp.pressed("up") or inp.pressed("left"):
             self.sel = (self.sel - 1) % n
             audio.play("move")
-        if inp.pressed("right"):
+        if inp.pressed("down") or inp.pressed("right"):
             self.sel = (self.sel + 1) % n
             audio.play("move")
-        if inp.pressed("up"):
-            self.sel = (self.sel - c) % n
-            audio.play("move")
-        if inp.pressed("down"):
-            self.sel = (self.sel + c) % n if self.sel + c < n else self.sel % c
-            audio.play("move")
-        if inp.pressed("tab_l"):
-            self.pi = (self.pi - 1) % len(self.owned)
-            audio.play("click")
-        if inp.pressed("tab_r"):
-            self.pi = (self.pi + 1) % len(self.owned)
-            audio.play("click")
         self.msg_t -= dt
         k = self.hit.at(inp.mouse)
-        if k is not None and inp.mouse_moved and isinstance(k, int):
-            self.sel = k
         if inp.click and k is not None:
             if isinstance(k, int):
                 if k == self.sel:
@@ -523,131 +538,88 @@ class ModulesScene(Scene):
                 self.sel = k
             elif k == "act":
                 self.act()
-            elif k == "prev":
-                self.pi = (self.pi - 1) % len(self.owned)
-            elif k == "next":
-                self.pi = (self.pi + 1) % len(self.owned)
-            elif isinstance(k, tuple) and k[0] == "slot":
-                self.sel = [m["id"] for m in data.MODULES].index(k[1])
-                self.act()
+            elif k == "back":
+                self.back()
         if inp.pressed("confirm"):
             self.act()
         if inp.pressed("back"):
-            audio.play("click")
-            from .menu import MainMenu
-            self.app.switch(MainMenu(self.app, 3))
+            self.back()
+
+    def back(self):
+        audio.play("click")
+        if self.back_to:
+            self.app.switch(self.back_to(self.app))
+        else:
+            self.app.switch(HangarScene(self.app, self.pid))
 
     def draw(self, s):
         sv = self.app.save
         p = data.PLANE_BY_ID[self.pid]
-        eq = sv.equipped(self.pid)
         s.blit(hangar_bg(), (0, 0))
-        top_bar(s, "МОДУЛИ", sv)
+        top_bar(s, "ОКРАСКА: " + p["short"], sv)
         self.hit.clear()
-        # сетка модулей по категориям (цвет рамки)
-        gr = pygame.Rect(6, 30, 318, 260)
-        ui.panel(s, gr, "dark")
-        cell = 44
-        for i, m in enumerate(data.MODULES):
-            cx = gr.left + 10 + (i % self.cols) * 50
-            cy = gr.top + 10 + (i // self.cols) * 58
-            r = pygame.Rect(cx, cy, cell, cell)
-            owned = m["id"] in sv.d["modules"]
-            on = m["id"] in eq
-            catc = ui.CAT_COL[m["cat"]]
-            ui.panel(s, r, "sel" if i == self.sel else "olive", rivets=False)
-            s.fill(catc, (r.left + 1, r.top + 1, r.width - 2, 2))
-            img = icon(m["icon"], 2)
-            if not owned and not self.unlocked(m):
-                img = img.copy()
-                img.fill((70, 70, 70, 255), special_flags=pygame.BLEND_RGBA_MULT)
-            s.blit(img, (r.centerx - 16, r.centery - 15))
-            if on:
-                s.fill(ui.GREEN, (r.right - 9, r.top + 5, 6, 6))
-                s.fill(ui.BLACK, (r.right - 10, r.top + 4, 8, 1))
-            if not owned:
-                if self.unlocked(m):
-                    font.FONT.draw(s, fmt_money(m["price"]), r.centerx, r.bottom + 2,
-                                   ui.YELLOW if sv.coins >= m["price"] else ui.RED, align="center")
-                else:
-                    s.blit(icon("lock"), (r.right - 17, r.bottom - 17))
-                    font.FONT.draw(s, f"МИС.{m['unlock']}", r.centerx, r.bottom + 2, ui.DGREY, align="center")
+        lr = pygame.Rect(6, 30, 180, H - 52)
+        ui.panel(s, lr, "dark")
+        for i, sk in enumerate(self.skins):
+            r = pygame.Rect(lr.left + 4, lr.top + 4 + i * 44, lr.width - 8, 41)
+            sel = i == self.sel
+            ui.panel(s, r, "sel" if sel else "olive", rivets=False)
+            if sel:
+                s.fill(ui.YELLOW, (r.left, r.top, 2, r.height))
+            img = assets.plane(self.pid, sk["id"]).get(0, 0)
+            s.blit(img, (r.left + 20 - img.get_width() // 2, r.centery - img.get_height() // 2))
+            owned = sv.skin_owned(self.pid, sk["id"])
+            font.FONT.draw(s, sk["name"][:22], r.left + 42, r.top + 8, ui.YELLOW if sel else ui.WHITE)
+            if sv.skin_of(self.pid) == sk["id"]:
+                st, col = "ВЫБРАНА", ui.GREEN
+            elif owned:
+                st, col = "ЕСТЬ", ui.GREY
+            elif sk["unlock"][0] == "coins":
+                st, col = fmt_money(sk["unlock"][1]), ui.YELLOW
+            elif self.cond(sk)[0]:
+                st, col = "ЗАБРАТЬ!", ui.GREEN
             else:
-                font.FONT.draw(s, "СТОИТ" if on else "ЕСТЬ", r.centerx, r.bottom + 2,
-                               ui.GREEN if on else ui.GREY, align="center")
-            if i == self.sel:
-                pygame.draw.rect(s, ui.YELLOW, r.inflate(2, 2), 1)
+                st, col = ("ЗА ЗВЁЗДЫ" if sk["unlock"][0] == "stars" else "ДОСТИЖЕНИЕ"), ui.DGREY
+            font.FONT.draw(s, st, r.left + 42, r.top + 22, col)
             self.hit.add(r, i)
-        # легенда категорий
-        lx = gr.left + 8
-        for cat in data.MODULE_CATS:
-            s.fill(ui.CAT_COL[cat], (lx, gr.bottom - 12, 6, 6))
-            font.FONT.draw(s, cat.upper(), lx + 9, gr.bottom - 12, ui.GREY)
-            lx += font.FONT.size(cat)[0] + 22
-        # слоты самолёта
-        sr = pygame.Rect(6, 294, 318, H - 316)
-        ui.panel(s, sr, "olive")
-        ui.button(s, (sr.left + 6, sr.top + 6, 16, 16), "<", "normal")
-        ui.button(s, (sr.left + 94, sr.top + 6, 16, 16), ">", "normal")
-        self.hit.add((sr.left + 6, sr.top + 6, 16, 16), "prev")
-        self.hit.add((sr.left + 94, sr.top + 6, 16, 16), "next")
-        font.FONT.draw(s, p["short"], sr.left + 58, sr.top + 11, ui.YELLOW, align="center")
-        font.FONT.draw(s, f"СЛОТЫ {len(eq)}/{p['slots']}", sr.left + 58, sr.top + 26, ui.GREY, align="center")
-        for k in range(4):
-            r = pygame.Rect(sr.left + 122 + k * 48, sr.top + 6, 42, 32)
-            if k < p["slots"]:
-                ui.panel(s, r, "dark", rivets=False)
-                if k < len(eq):
-                    s.blit(icon(data.MODULE_BY_ID[eq[k]]["icon"]), (r.centerx - 8, r.centery - 8))
-                    self.hit.add(r, ("slot", eq[k]))
-                else:
-                    font.FONT.draw(s, "ПУСТО", r.centerx, r.centery - 3, ui.DGREY, align="center")
-            else:
-                ui.panel(s, r, "red", rivets=False, alpha=None)
-                s.blit(icon("lock"), (r.centerx - 8, r.centery - 8))
-        # детали модуля
-        m = data.MODULES[self.sel]
-        dr = pygame.Rect(330, 30, W - 336, 224)
+        sk = self.skins[self.sel]
+        pr = pygame.Rect(192, 30, 280, 220)
+        ui.panel(s, pr, "dark")
+        for k in range(-4, 5):
+            s.fill((70, 72, 60), (pr.centerx + k * 30, pr.top + 6, 1, pr.height - 12))
+        pygame.draw.circle(s, (200, 170, 60), (pr.centerx, pr.centery + 6), 80, 1)
+        draw_plane_big(s, self.pid, pr.centerx, pr.centery + 6, self.t, 5, skin=sk["id"])
+        dr = pygame.Rect(478, 30, W - 484, 220)
         ui.panel(s, dr, "dark")
-        catc = ui.CAT_COL[m["cat"]]
-        ui.panel(s, (dr.left + 10, dr.top + 10, 68, 68), "olive", rivets=False)
-        s.blit(icon(m["icon"], 4), (dr.left + 12, dr.top + 12))
-        font.FONT.draw(s, m["cat"].upper(), dr.left + 88, dr.top + 12, catc)
-        lines = font.BIG.wrap(m["name"].upper(), dr.width - 96)
-        for i, ln in enumerate(lines[:2]):
-            font.BIG.draw(s, ln, dr.left + 88, dr.top + 24 + i * 18, ui.YELLOW)
-        font.FONT.draw_wrapped(s, m["desc"], dr.left + 12, dr.top + 90, dr.width - 24, ui.WHITE, gap=11)
-        owned = m["id"] in sv.d["modules"]
-        y = dr.bottom - 40
+        y = dr.top + 8
+        for ln in font.BIG.wrap(sk["name"].upper(), dr.width - 16)[:3]:
+            font.BIG.draw(s, ln, dr.left + 8, y, ui.YELLOW)
+            y += 17
+        y += 4
+        y += font.FONT.draw_wrapped(s, sk["desc"], dr.left + 8, y, dr.width - 16, ui.WHITE, gap=10) + 8
+        ok, txt = self.cond(sk)
+        font.FONT.draw(s, "КАК ПОЛУЧИТЬ:", dr.left + 8, y, ui.GREY)
+        y += 11
+        font.FONT.draw_wrapped(s, txt, dr.left + 8, y, dr.width - 16, ui.GREEN if ok else ui.ORANGE, gap=10)
+        br = pygame.Rect(192, 256, W - 198, H - 278)
+        ui.panel(s, br, "olive")
+        owned = sv.skin_owned(self.pid, sk["id"])
         if owned:
-            font.FONT.draw(s, "КУПЛЕН. МОЖНО СТАВИТЬ НА ЛЮБОЙ САМОЛЁТ.", dr.left + 12, y, ui.GREEN)
-        elif self.unlocked(m):
-            font.FONT.draw(s, "ЦЕНА:", dr.left + 12, y, ui.GREY)
-            ui.coins(s, dr.left + 60, y, m["price"], ui.YELLOW)
+            txt, st = ("ВЫБРАНА" if sv.skin_of(self.pid) == sk["id"] else "ВЫБРАТЬ"), "normal"
+        elif sk["unlock"][0] == "coins":
+            txt, st = f"КУПИТЬ {fmt_money(sk['unlock'][1])}", "active" if sv.coins >= sk["unlock"][1] else "disabled"
         else:
-            font.FONT.draw(s, f"ОТКРОЕТСЯ ПОСЛЕ МИССИИ {m['unlock']}", dr.left + 12, y, ui.RED)
-        on = m["id"] in eq
-        if not owned:
-            txt, st = (f"КУПИТЬ {fmt_money(m['price'])}", "active" if sv.coins >= m["price"] and self.unlocked(m)
-                       else "disabled")
-        elif on:
-            txt, st = "СНЯТЬ С САМОЛЁТА", "normal"
-        else:
-            txt, st = "УСТАНОВИТЬ", "active" if len(eq) < p["slots"] else "disabled"
-        br = pygame.Rect(dr.left + 10, dr.bottom - 26, dr.width - 20, 20)
-        ui.button(s, br, txt, st)
-        self.hit.add(br, "act")
-        # сводка по владению
-        cr = pygame.Rect(330, 258, W - 336, H - 280)
-        ui.panel(s, cr, "dark")
-        own_n = len(sv.d["modules"])
-        font.FONT.draw(s, f"КОЛЛЕКЦИЯ МОДУЛЕЙ: {own_n}/{len(data.MODULES)}", cr.left + 10, cr.top + 10, ui.WHITE)
-        ui.bar(s, cr.left + 10, cr.top + 22, cr.width - 20, 5, own_n / len(data.MODULES), ui.YELLOW,
-               segments=len(data.MODULES))
-        font.FONT.draw_wrapped(s, "Модули покупаются один раз и ставятся в слоты любого самолёта. "
-                                  "Число слотов зависит от модели.", cr.left + 10, cr.top + 34, cr.width - 20,
+            txt, st = ("ПОЛУЧИТЬ" if ok else "НЕДОСТУПНО"), ("active" if ok else "disabled")
+        r = pygame.Rect(br.left + 8, br.top + 10, br.width // 2 - 12, 24)
+        ui.button(s, r, txt, st, icon="paint")
+        self.hit.add(r, "act")
+        r2 = pygame.Rect(br.centerx + 4, br.top + 10, br.width // 2 - 12, 24)
+        ui.button(s, r2, "НАЗАД", "normal")
+        self.hit.add(r2, "back")
+        font.FONT.draw_wrapped(s, "Окраски — исторические ливреи асов и камуфляжи театров. Часть покупается, часть "
+                                  "выдаётся за звёзды глав и достижения.", br.left + 8, br.top + 44, br.width - 16,
                                ui.GREY, gap=10)
         if self.msg_t > 0:
-            ui.panel(s, (330, H - 40, W - 336, 18), "red", rivets=False)
-            font.FONT.draw(s, self.msg, 330 + (W - 336) // 2, H - 34, ui.WHITE, align="center")
-        bottom_hint(s, "СТРЕЛКИ - ВЫБОР  ENTER - КУПИТЬ/УСТАНОВИТЬ/СНЯТЬ  Q/E - САМОЛЁТ  ESC - НАЗАД")
+            ui.panel(s, (192, 226, 280, 20), "red", rivets=False)
+            font.FONT.draw(s, self.msg, 332, 232, ui.WHITE, align="center")
+        bottom_hint(s, "СТРЕЛКИ - ВЫБОР  ENTER - КУПИТЬ/ВЫБРАТЬ  ESC - НАЗАД")
