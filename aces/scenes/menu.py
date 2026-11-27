@@ -19,9 +19,8 @@ def draw_logo(s, cx, y, t):
     font.HUGE.draw(s, "АСЫ НЕБА", cx + 2, y + 2, (60, 30, 10), shadow=None, align="center")
     font.HUGE.draw(s, "АСЫ НЕБА", cx, y, (250, 214, 90), shadow=(30, 20, 10), align="center")
     font.BIG.draw(s, "· 1944 ·", cx, y + 30, (236, 236, 228), align="center")
-    sp = assets.player["spitfire"]
-    img = sp.get(0, int(t * 30))
-    big = pygame.transform.scale(img, (img.get_width() * 2, img.get_height() * 2))
+    sp = assets.plane_lod("spitfire", None, 2)
+    big = sp.get(0, int(t * 30))
     s.blit(big, (cx - big.get_width() // 2, y - 64 + int(math.sin(t * 2) * 3)))
 
 
@@ -103,11 +102,9 @@ class MainMenu(Scene):
         r = pygame.Rect(W - 250, 60, 220, 250)
         ui.panel(s, r, "dark")
         font.FONT.draw(s, "ТЕКУЩИЙ САМОЛЁТ", r.centerx, r.top + 10, ui.GREY, align="center")
-        sp = assets.plane(p["id"], sv.skin_of(p["id"]))
-        img = sp.get(0, int(self.t * 30))
-        big = pygame.transform.scale(img, (img.get_width() * 3, img.get_height() * 3))
-        s.blit(pygame.transform.scale(sp.shadow, (sp.shadow.get_width() * 3, sp.shadow.get_height() * 3)),
-               (r.centerx - big.get_width() // 2 + 12, r.top + 32 + 18))
+        sp = assets.plane_lod(p["id"], sv.skin_of(p["id"]), 3)
+        big = sp.get(0, int(self.t * 30))
+        s.blit(sp.shadow, (r.centerx - big.get_width() // 2 + 12, r.top + 32 + 18))
         s.blit(big, (r.centerx - big.get_width() // 2, r.top + 30 + int(math.sin(self.t * 2) * 2)))
         font.FONT.draw(s, p["name"], r.centerx, r.top + 160, ui.YELLOW, align="center")
         font.FONT.draw(s, p["nation"], r.centerx, r.top + 172, ui.GREY, align="center")
@@ -153,6 +150,8 @@ class SettingsScene(Scene):
             ("Громкость музыки", f"{int(st['music'] * 100)}%", "music"),
             ("Громкость эффектов", f"{int(st['sfx'] * 100)}%", "sfx"),
             ("Полноэкранный режим", "ВКЛ" if st.get("fullscreen") else "ВЫКЛ", "fullscreen"),
+            ("Масштаб изображения", "ЦЕЛЫЙ" if st.get("scale_mode", "integer") == "integer" else "ВО ВСЁ ОКНО",
+             "scale_mode"),
             ("Автоматическая стрельба", "ВКЛ" if st.get("autofire", True) else "ВЫКЛ", "autofire"),
             ("Тряска экрана", "ВКЛ" if st.get("shake", True) else "ВЫКЛ", "shake"),
             ("Сложность", data.DIFFICULTY[st.get("difficulty", 1)]["name"], "difficulty"),
@@ -169,6 +168,10 @@ class SettingsScene(Scene):
             audio.play("coin")
         elif key == "fullscreen":
             self.app.toggle_fullscreen()
+        elif key == "scale_mode":
+            st["scale_mode"] = "fit" if st.get("scale_mode", "integer") == "integer" else "integer"
+            self.app.display.mode = st["scale_mode"]
+            self.app.display.layout()
         elif key in ("autofire", "shake"):
             st[key] = not st.get(key, True)
         elif key == "difficulty":
@@ -221,7 +224,7 @@ class SettingsScene(Scene):
         ui.panel(s, r, "olive")
         self.hit.clear()
         for i, (name, val, key) in enumerate(self.rows()):
-            rr = pygame.Rect(r.left + 12, r.top + 12 + i * 29, r.width - 24, 24)
+            rr = pygame.Rect(r.left + 12, r.top + 10 + i * 27, r.width - 24, 23)
             ui.panel(s, rr, "sel" if i == self.sel else "dark", rivets=False)
             col = ui.YELLOW if i == self.sel else ui.WHITE
             if key == "reset":

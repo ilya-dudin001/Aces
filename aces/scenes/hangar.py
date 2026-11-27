@@ -46,10 +46,10 @@ def stat_rows(p, lo=None):
 
 
 def draw_plane_big(s, pid, cx, cy, t, k=4, bank=0, skin=None):
-    sp = assets.plane(pid, skin)
-    img = sp.get(bank, int(t * 30))
-    big = pygame.transform.scale(img, (img.get_width() * k, img.get_height() * k))
-    sh = pygame.transform.scale(sp.shadow, (sp.shadow.get_width() * k, sp.shadow.get_height() * k))
+    # уровень детализации ×k: самолёт перерисовывается крупно, а не растягивается
+    sp = assets.plane_lod(pid, skin, k)
+    big = sp.get(0, int(t * 30))
+    sh = sp.shadow
     bob = int(math.sin(t * 1.8) * 2)
     s.blit(sh, (cx - sh.get_width() // 2 + 18, cy - sh.get_height() // 2 + 26))
     s.blit(big, (cx - big.get_width() // 2, cy - big.get_height() // 2 + bob))
@@ -178,7 +178,7 @@ class HangarScene(Scene):
             ui.panel(s, r, "sel" if selp else "olive", rivets=False)
             if selp:
                 s.fill(ui.YELLOW, (r.left, r.top, 2, r.height))
-            sp = assets.player[p["id"]].get(0, 0)
+            sp = assets.plane_lod(p["id"], None, 1).get(0, 0)
             sm = pygame.transform.scale(sp, (sp.get_width() * 2 // 3, sp.get_height() * 2 // 3))
             s.blit(sm, (r.left + 14 - sm.get_width() // 2, r.centery - sm.get_height() // 2))
             owned = sv.owns(p["id"])
@@ -566,7 +566,7 @@ class SkinsScene(Scene):
             ui.panel(s, r, "sel" if sel else "olive", rivets=False)
             if sel:
                 s.fill(ui.YELLOW, (r.left, r.top, 2, r.height))
-            img = assets.plane(self.pid, sk["id"]).get(0, 0)
+            img = assets.plane_lod(self.pid, sk["id"], 1).get(0, 0)
             s.blit(img, (r.left + 20 - img.get_width() // 2, r.centery - img.get_height() // 2))
             owned = sv.skin_owned(self.pid, sk["id"])
             font.FONT.draw(s, sk["name"][:22], r.left + 42, r.top + 8, ui.YELLOW if sel else ui.WHITE)

@@ -69,6 +69,7 @@ class Terrain:
         self.river_x = None
         self.matmap = None  # [wy//4, x//4]
         self.surface = None
+        self.water_mask = None
 
 
 def _curve(Ys, base, amp1, per1, amp2, per2, phase):
@@ -110,17 +111,31 @@ def generate(theme, length, width=288, seed=1):
             sea = [(30, 56, 90), (36, 66, 104), (44, 78, 118), (54, 94, 132), (74, 120, 150)]
         else:
             sea = [(22, 40, 58), (28, 50, 70), (34, 60, 82), (44, 74, 96), (66, 100, 120)]
-        wv = 1 - depth + (det - 0.5) * 0.3
+        # Зыбь: длинные косые гребни (единое направление ветра) + крупные пятна глубины
+        warp = fbm(Xf / 34, Yf / 34, seed + 41, 3)
+        ph = Xf * 0.17 + Yf * 0.36 + warp * 8.0
+        swell = np.sin(ph)
+        patches = fbm(Xf / 60, Yf / 60, seed + 43, 2)
+        wv = 1 - depth + (det - 0.5) * 0.16 + swell * 0.07 + (patches - 0.5) * 0.35
         put(water, ramp(sea[::-1], 1 - wv, X, Y))
-        waves = np.sin(Xf * 0.45 + det * 9 + Yf * 0.95) > 0.92
-        caps = (vnoise(Xf / 3, Yf / 3, seed + 9) > 0.86) & waves
-        img[water & waves] = np.clip(img[water & waves].astype(np.int32) + 22, 0, 255).astype(np.uint8)
-        img[water & caps] = (210, 224, 232)
+        face = water & (np.sin(ph + 0.55) > 0.86) & (vnoise(Xf / 7, Yf / 3.5, seed + 9) > 0.5)
+        img[face] = np.clip(img[face].astype(np.int32) + 16, 0, 255).astype(np.uint8)
+        trough = water & (np.sin(ph - 0.9) > 0.94)
+        img[trough] = np.clip(img[trough].astype(np.int32) - 10, 0, 255).astype(np.uint8)
+        caps = face & (vnoise(Xf / 2.2, Yf / 2.2, seed + 13) > 0.88)
+        img[caps] = (196, 214, 226)
+        core = caps & (vnoise(Xf / 1.3, Yf / 1.3, seed + 14) > 0.6)
+        img[core] = (232, 240, 244)
         shallow = water & (landv > (0.6 if theme == "channel" else 0.7))
         img[shallow] = ramp([(70, 120, 140), (96, 150, 160)], det, X, Y)[shallow]
         foam = water & (landv > (0.615 if theme == "channel" else 0.715))
         img[foam] = (220, 230, 232)
+        # полоса прибоя с разрывами
+        surf_line = water & ~foam & (landv > (0.6 if theme == "channel" else 0.7)) & \
+            (np.sin(landv * 260 + det * 6) > 0.4)
+        img[surf_line] = (178, 206, 214)
         mat[water] = MAT_WATER
+        T.water = water
         if theme == "channel":
             cliff = land & (landv < 0.66)
             img[cliff] = ramp([(196, 196, 186), (226, 224, 214), (240, 240, 234)], det, X, Y)[cliff]
@@ -278,6 +293,17 @@ def generate(theme, length, width=288, seed=1):
         surf.blit(s, (x, sy))
     T.surface = surf
     T.matmap = mat[::4, ::4].copy()
+    # маска воды для анимированных бликов (белое — вода)
+    wm = getattr(T, "water", None)
+    if wm is None:
+        wm = mat == MAT_WATER
+    if wm.any():
+        m = np.zeros((length, width, 3), dtype=np.uint8)
+        m[wm] = 255
+        m = m[::-1]
+        T.water_mask = pygame.surfarray.make_surface(np.ascontiguousarray(m.transpose(1, 0, 2)))
+    else:
+        T.water_mask = None
     return T
 
 

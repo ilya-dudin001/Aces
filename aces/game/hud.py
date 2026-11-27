@@ -1,26 +1,37 @@
-"""Боковые панели HUD в стиле приборной доски."""
+"""Боковые панели HUD: приборная доска истребителя.
+
+Дизайн-система (см. docs/VISUAL_STYLE_GUIDE.md):
+  * оливковые листы металла с фаской и латунными заклёпками — корпус;
+  * утопленные тёмные «стёкла» — места, где выводятся живые данные;
+  * латунные вкладки — заголовки разделов;
+  * лампы — дискретные величины, шкалы — непрерывные;
+  * янтарный — важное (счёт, цель), белый — значения, серый — подписи.
+"""
 import math
 import pygame
 
 from .. import ui, font, assets, data
 from ..config import W, H, FIELD_X, FIELD_R
 from ..icons_proxy import get as icon
-from ..util import fmt_money, shade
+from ..util import shade
 from .world import data_weather
 
+LW = FIELD_X           # ширина левой панели
+RW_ = W - FIELD_R      # ширина правой панели
+AMBER = (255, 196, 72)
 
-def _plate(w, h, seed=0):
+
+def _side(w, h, mirror=False):
+    """Фон боковой панели: лист металла, вертикальный стрингер у кромки поля."""
     s = pygame.Surface((w, h))
-    base = (54, 60, 50)
-    s.fill(base)
-    for y in range(0, h, 2):
-        s.fill(shade(base, 0.96 if (y // 2) % 2 else 1.0), (0, y, w, 1))
-    for y in range(40, h, 90):
-        s.fill(shade(base, 0.7), (0, y, w, 1))
-        s.fill(shade(base, 1.2), (0, y + 1, w, 1))
-        for x in range(6, w, 12):
-            s.fill(shade(base, 0.5), (x, y + 4, 2, 2))
-            s.fill(shade(base, 1.4), (x, y + 4, 1, 1))
+    ui.panel(s, (0, 0, w, h), "olive", rivets=False)
+    # кромка у игрового поля — тёмный стрингер с заклёпками
+    ex = w - 5 if not mirror else 0
+    s.fill(ui.OUTLINE, (ex, 0, 5, h))
+    s.fill(shade(ui.OLIVE, 0.6), (ex + 1, 0, 3, h))
+    s.fill(shade(ui.OLIVE, 0.85), (ex + 1, 0, 1, h))
+    for y in range(8, h, 22):
+        ui.rivet(s, ex + 1, y)
     return s
 
 
@@ -28,123 +39,184 @@ class HUD:
     def __init__(self, world, mission):
         self.w = world
         self.m = mission
-        self.left = _plate(FIELD_X, H, 1)
-        self.right = _plate(W - FIELD_R, H, 2)
-        p = world.player
-        big = p.sprite.get(0, 0)
-        self.portrait = pygame.transform.scale(big, (big.get_width() * 2, big.get_height() * 2))
-        # статичная разметка
-        for surf in (self.left, self.right):
-            ui.panel(surf, (6, 6, surf.get_width() - 12, H - 12), "olive")
-        ui.panel(self.left, (12, 12, FIELD_X - 24, 86), "dark")
-        ui.panel(self.right, (12, 12, W - FIELD_R - 24, 112), "dark")
-        ui.panel(self.right, (12, 130, W - FIELD_R - 24, 196), "dark")
+        lo = world.lo
+        self.left = _side(LW, H)
+        self.right = _side(RW_, H, mirror=True)
+        L = self.left
+        Rt = self.right
+        # ---- статическая разметка левой панели ----
+        ui.panel(L, (6, 6, LW - 17, 98), "dark")
+        ui.tab(L, 10, 10, "САМОЛЁТ")
+        ui.glass(L, (11, 23, LW - 27, 66), (16, 30, 26), grid=True)
+        ui.panel(L, (6, 108, LW - 17, 106), "dark")
+        ui.tab(L, 10, 112, "СИСТЕМЫ")
+        ui.panel(L, (6, 218, LW - 17, 96), "dark")
+        ui.tab(L, 10, 222, "ВООРУЖЕНИЕ")
+        ui.panel(L, (6, 318, LW - 17, 36), "dark", rivets=False)
+        # ---- правой ----
+        ui.panel(Rt, (11, 6, RW_ - 17, 112), "dark")
+        ui.tab(Rt, 15, 10, "СЧЁТ")
+        ui.glass(Rt, (16, 23, RW_ - 27, 22), (20, 16, 10))
+        ui.panel(Rt, (11, 122, RW_ - 17, 172), "dark")
+        ui.tab(Rt, 15, 126, f"МИССИЯ {mission['id']}")
+        ui.panel(Rt, (11, 298, RW_ - 17, 56), "dark")
+        ui.tab(Rt, 15, 302, "МАРШРУТ")
+        # портрет — самолёт, перерисованный с удвоенной детализацией
+        self.lod = assets.plane_lod(lo.id, lo.skin, 2)
 
+    # ------------------------------------------------------------------
     def draw(self, s):
         w = self.w
         p = w.player
         lo = w.lo
+        t = w.t
         s.blit(self.left, (0, 0))
         s.blit(self.right, (FIELD_R, 0))
-        L = 16
-        # ---- левая панель ----
-        s.blit(self.portrait, (FIELD_X // 2 - self.portrait.get_width() // 2, 20))
-        font.FONT.draw(s, lo.plane["short"], FIELD_X // 2, 86, ui.YELLOW, align="center")
-        y = 108
-        font.FONT.draw(s, "БРОНЯ", L, y, ui.GREY)
+        X0, X1 = 14, LW - 16
+        # ---------------- портрет ----------------
+        img = self.lod.get(0, int(t * 30))
+        cx, cy = (11 + LW - 16) // 2, 23 + 33
+        bob = int(round(math.sin(t * 1.7) * 1.5))
+        clip = s.get_clip()
+        s.set_clip(pygame.Rect(12, 24, LW - 29, 64))
+        s.blit(self.lod.shadow, (cx - img.get_width() // 2 + 8, cy - img.get_height() // 2 + 10))
+        s.blit(img, (cx - img.get_width() // 2, cy - img.get_height() // 2 + bob))
+        # развёртка «радара» поверх портрета
+        sy = 24 + int((t * 30) % 64)
+        s.fill((60, 120, 90), (12, sy, LW - 29, 1))
+        s.set_clip(clip)
+        name = lo.plane["short"]
+        font.FONT.draw(s, name, X1, 92, AMBER, align="right")
         frac = p.hp / lo.max_hp
+        # ---------------- системы ----------------
+        y = 126
+        font.FONT.draw(s, "БРОНЯ", X0, y, ui.GREY)
         col = ui.GREEN if frac > 0.5 else (ui.ORANGE if frac > 0.25 else ui.RED)
-        if frac <= 0.25 and int(w.t * 6) % 2:
-            col = (255, 255, 255)
-        font.FONT.draw(s, f"{int(max(0, p.hp))}/{int(lo.max_hp)}", FIELD_X - 16, y, ui.WHITE, align="right")
-        ui.bar(s, L, y + 10, FIELD_X - 32, 7, frac, col, segments=10)
-        y += 28
-        font.FONT.draw(s, "УСИЛЕНИЕ", L, y, ui.GREY)
-        ui.pips(s, FIELD_X - 16 - 2 * 9 - 6, y, p.power, 2, ui.RED, size=7)
-        y += 16
-        font.FONT.draw(s, "АВИАУДАР [X]", L, y, ui.GREY)
-        y += 10
-        for i in range(max(p.strikes, 0)):
-            s.blit(icon("strike"), (L - 2 + i * 15, y))
-        if p.strikes == 0:
-            font.FONT.draw(s, "НЕТ", L, y + 5, ui.DGREY)
-        y += 22
-        font.FONT.draw(s, "ФОРСАЖ [SHIFT]", L, y, ui.GREY)
-        ui.bar(s, L, y + 10, FIELD_X - 32, 4, p.wep / lo.wep_cap, (120, 180, 255) if not p.wep_on else (255, 255, 255))
-        y += 18
-        font.FONT.draw(s, "БОЧКА [C]", L, y, ui.GREY)
+        if frac <= 0.25 and int(t * 6) % 2:
+            col = (255, 240, 220)
+        font.FONT.draw(s, f"{int(max(0, p.hp))}/{int(lo.max_hp)}", X1, y, ui.WHITE, align="right")
+        ui.bar(s, X0, y + 10, X1 - X0, 8, frac, col, segments=10)
+        y += 24
+        font.FONT.draw(s, "УСИЛЕНИЕ", X0, y, ui.GREY)
+        for i in range(lo.power_max):
+            ui.lamp(s, X1 - (lo.power_max - i) * 9 + 1, y - 1, i < p.power, ui.RED, 8)
+        y += 14
+        font.FONT.draw(s, "ФОРСАЖ", X0, y, ui.GREY)
+        font.FONT.draw(s, "SHIFT", X1, y, ui.DGREY, align="right")
+        ui.bar(s, X0, y + 10, X1 - X0, 4, p.wep / lo.wep_cap, (120, 180, 255) if not p.wep_on else (235, 245, 255))
+        y += 19
+        font.FONT.draw(s, "БОЧКА", X0, y, ui.GREY)
+        font.FONT.draw(s, "C", X1, y, ui.DGREY, align="right")
         rc = 1 - p.roll_cd / lo.roll_cd if lo.roll_cd else 1
-        ui.bar(s, L, y + 10, FIELD_X - 32, 4, rc, ui.GREEN if rc >= 1 else ui.DGREY)
-        y += 18
+        ui.bar(s, X0, y + 10, X1 - X0, 4, rc, ui.GREEN if rc >= 1 else (90, 120, 80))
+        y += 19
         if lo.shield:
-            font.FONT.draw(s, "ЩИТ", L, y, ui.GREY)
-            ui.pips(s, FIELD_X - 16 - 7 * lo.shield, y, p.shield, lo.shield, ui.BLUE, size=5)
-            y += 12
-        font.FONT.draw(s, data.SPECIAL_NAMES[lo.special].upper(), L, y, ui.GREY)
-        ui.pips(s, FIELD_X - 16 - 7 * 5, y, lo.special_lv, 5, ui.ORANGE, size=5)
-        y += 12
+            font.FONT.draw(s, "ЩИТ", X0, y, ui.GREY)
+            for i in range(lo.shield):
+                ui.lamp(s, X1 - (lo.shield - i) * 9 + 1, y - 1, i < p.shield, ui.BLUE, 8)
+            y += 13
+        font.FONT.draw(s, data.SPECIAL_NAMES[lo.special].upper(), X0, y, ui.GREY)
+        for i in range(5):
+            ui.lamp(s, X1 - (5 - i) * 7 + 1, y, i < lo.special_lv, ui.ORANGE, 6)
+        # ---------------- вооружение ----------------
+        y = 236
+        font.FONT.draw(s, "АВИАУДАР", X0, y, ui.GREY)
+        font.FONT.draw(s, "X", X1, y, ui.DGREY, align="right")
+        y += 9
+        for i in range(max(p.strikes, 0)):
+            s.blit(icon("strike"), (X0 - 2 + i * 15, y))
+        if p.strikes == 0:
+            font.FONT.draw(s, "НЕТ", X0, y + 5, ui.DGREY)
+        y += 20
         if lo.heavy:
             from .. import parts_data
             hp = parts_data.PART_BY_ID[lo.equip["heavy"]]
-            font.FONT.draw(s, hp["name"].upper()[:22], L, y, ui.ORANGE)
-            y += 12
-        y += 2
-        font.FONT.draw(s, "ОСНАЩЕНИЕ", L, y, ui.GREY)
-        y += 10
+            font.FONT.draw(s, hp["name"].upper()[:22], X0, y, ui.ORANGE)
+        for i, ln in enumerate(("WASD/СТРЕЛКИ — ПОЛЁТ", "X — АВИАУДАР  C — БОЧКА")):
+            font.FONT.draw(s, ln, (LW - 5) // 2, 290 + i * 10, ui.DGREY, shadow=None, align="center")
+        # оснащение — утопленные гнёзда
         from .. import parts_data
+        yy = 323
         for i, cat in enumerate(parts_data.CATEGORIES):
             pid = lo.equip.get(cat["id"])
-            x = L - 2 + (i % 9) * 16
+            x = 10 + (i % 9) * 17
+            ui.glass(s, (x, yy, 17, 17), (24, 28, 30))
             if pid:
                 part = parts_data.PART_BY_ID[pid]
-                s.fill(parts_data.RARITY[part["rarity"]]["col"], (x, y + 16, 15, 1))
-                s.blit(icon(part["icon"]), (x, y))
-            else:
-                s.fill((40, 42, 40), (x + 2, y + 2, 12, 12))
-        # подсказка управления
-        hy = H - 52
-        for line in ("СТРЕЛКИ/WASD - ПОЛЁТ", "X - АВИАУДАР  C - БОЧКА", "ESC - ПАУЗА"):
-            font.FONT.draw(s, line, FIELD_X // 2, hy, ui.DGREY, shadow=None, align="center")
-            hy += 10
-        # ---- правая панель ----
-        R = FIELD_R + 16
-        RW = W - FIELD_R - 32
-        font.FONT.draw(s, "СЧЁТ", R, 20, ui.GREY)
-        font.BIG.draw(s, f"{w.score:08d}", R, 30, ui.WHITE)
+                s.blit(icon(part["icon"]), (x + 1, yy + 1))
+                s.fill(parts_data.RARITY[part["rarity"]]["col"], (x + 2, yy + 15, 13, 1))
+        font.FONT.draw(s, "ESC — ПАУЗА", (LW - 5) // 2, 344, ui.DGREY, shadow=None, align="center")
+
+        # ---------------- правая панель ----------------
+        R = FIELD_R + 18
+        RR = W - 16
+        sc = f"{w.score:08d}"
+        # табло: незначащие нули приглушены
+        nz = len(sc) - len(sc.lstrip("0")) if w.score else 7
+        x = R
+        lead = sc[:nz]
+        if lead:
+            x += font.BIG.draw(s, lead, x, 27, (90, 66, 30), shadow=None) + 2
+        font.BIG.draw(s, sc[nz:], x, 27, AMBER, shadow=(70, 40, 10))
         font.FONT.draw(s, "МОНЕТЫ", R, 52, ui.GREY)
-        ui.coins(s, R + 4, 62, int(w.coins))
-        font.FONT.draw(s, "СБИТО", R, 78, ui.GREY)
-        font.FONT.draw(s, str(w.kills), R + RW, 78, ui.WHITE, align="right")
-        font.FONT.draw(s, "КОМБО", R, 92, ui.GREY)
+        ui.coins(s, RR - 4, 52, int(w.coins), align="right")
+        font.FONT.draw(s, "СБИТО", R, 64, ui.GREY)
+        font.FONT.draw(s, str(w.kills), RR, 64, ui.WHITE, align="right")
+        font.FONT.draw(s, "КОМБО", R, 76, ui.GREY)
         mult = 1 + min(w.combo, 30) // 6
         if w.combo > 1:
-            col = ui.YELLOW if mult > 1 else ui.WHITE
-            font.FONT.draw(s, f"{w.combo} × {mult}", R + RW, 92, col, align="right")
-            ui.bar(s, R, 104, RW, 3, w.combo_t / 1.6, ui.YELLOW)
-        # миссия, цель и прогресс
-        font.FONT.draw(s, f"МИССИЯ {self.m['id']}", R, 138, ui.YELLOW)
-        lines = font.FONT.wrap(self.m["name"].upper(), RW)
-        for i, ln in enumerate(lines[:2]):
-            font.FONT.draw(s, ln, R, 150 + i * 10, ui.WHITE)
-        y = 174
+            col = AMBER if mult > 1 else ui.WHITE
+            font.FONT.draw(s, f"{w.combo}", RR - 26, 76, col, align="right")
+            # значок множителя
+            bx = RR - 22
+            s.fill(ui.OUTLINE, (bx, 74, 22, 11))
+            s.fill(shade(col, 0.55), (bx + 1, 75, 20, 9))
+            font.FONT.draw(s, f"×{mult}", bx + 11, 76, (255, 250, 230), shadow=None, align="center")
+            ui.bar(s, R, 90, RR - R, 3, w.combo_t / 1.6, AMBER)
+        if w.crates:
+            s.blit(icon("crate"), (R - 2, 97))
+            font.FONT.draw(s, f"× {w.crates}", R + 18, 101, AMBER)
+        font.FONT.draw(s, w.diff["name"].upper(), RR, 101, ui.DGREY, align="right")
+        # миссия
+        lines = font.FONT.wrap(self.m["name"].upper(), RR - R)
+        y = 140
+        for ln in lines[:2]:
+            font.FONT.draw(s, ln, R, y, ui.WHITE)
+            y += 10
+        y += 4
+        s.fill(shade(ui.OLIVE, 0.6), (R, y, RR - R, 1))
+        y += 5
         for text, frac in w.objective.hud():
             if text:
-                font.FONT.draw(s, text, R, y, ui.YELLOW if text.startswith("ЦЕЛЬ") else ui.WHITE)
+                font.FONT.draw(s, text, R, y, AMBER if text.startswith("ЦЕЛЬ") else ui.WHITE)
                 y += 10
             if frac is not None:
-                ui.bar(s, R, y, RW, 4, frac, ui.GREEN if frac >= 0.999 else ui.ORANGE)
+                ui.bar(s, R, y, RR - R, 4, frac, ui.GREEN if frac >= 0.999 else ui.ORANGE)
                 y += 8
+            if y > 268:
+                break
+        wt = data_weather(self.m).upper()
+        if font.FONT.size(wt)[0] > RR - R + 4:
+            wt = wt.split(",")[0]
+        font.FONT.draw(s, wt, (FIELD_R + W) // 2, 280, ui.GREY, align="center")
+        # маршрут: дорожка с отметками и силуэтом-маркером
         prog = min(1.0, max(0.0, (w.t - 1.5) / w.duration))
         if w.state in ("warn", "boss", "clear", "wrap"):
             prog = 1.0
-        font.FONT.draw(s, "МАРШРУТ", R, 262, ui.GREY)
-        font.FONT.draw(s, f"{int(prog * 100)}%", R + RW, 262, ui.GREY, align="right")
-        ui.bar(s, R, 272, RW, 5, prog, (110, 160, 90), segments=10)
-        font.FONT.draw(s, data_weather(self.m).upper(), R + RW // 2, 284, ui.GREY, align="center")
-        if w.crates:
-            s.blit(icon("crate"), (R, 296))
-            font.FONT.draw(s, f"× {w.crates}", R + 20, 300, ui.YELLOW)
-        # сложность и звёзды
-        font.FONT.draw(s, w.diff["name"].upper(), R + RW, 300, ui.GREY, align="right")
+        font.FONT.draw(s, f"{int(prog * 100)}%", RR, 304, ui.GREY, align="right")
+        ty = 326
+        ui.glass(s, (R - 2, ty - 4, RR - R + 4, 10), (22, 26, 24))
+        for k in range(11):
+            tx = R + int((RR - R - 1) * k / 10)
+            s.fill((70, 90, 70) if k / 10 > prog else (120, 200, 110), (tx, ty - 2, 1, 1 if k % 5 else 4))
+        px = R + int((RR - R - 1) * prog)
+        s.fill((120, 200, 110), (R, ty + 2, px - R, 1))
+        pygame.draw.polygon(s, AMBER, [(px, ty - 2), (px - 3, ty + 4), (px + 3, ty + 4)])
+        s.fill(ui.OUTLINE, (px - 3, ty + 5, 7, 1))
+        if self.m.get("boss"):
+            bx = RR - 2
+            ui.lamp(s, bx - 3, ty - 3, w.state in ("warn", "boss") and int(t * 4) % 2, ui.RED, 7)
+            font.FONT.draw(s, "БОСС", bx + 1, 340, ui.RED if w.state in ("warn", "boss") else ui.DGREY,
+                           align="right")
         if w.lo.supply:
-            font.FONT.draw(s, f"СНАБЖЕНИЕ {int(w.supply_t)}", R + RW // 2, 314, (140, 220, 140), align="center")
+            font.FONT.draw(s, f"СНАБЖЕНИЕ {int(w.supply_t)}", R, 340, (140, 220, 140))

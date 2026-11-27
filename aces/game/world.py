@@ -12,6 +12,7 @@ from .player import Player, Wingman
 from .bosses import Boss
 from .weather import Weather
 from . import levelgen, missions
+from . import vfx
 
 ARMOR_THEATER = {"channel": "grey", "normandy": "green", "desert": "desert", "steppe": "green",
                  "winter": "winter", "fjord": "grey", "industrial": "grey", "city": "grey"}
@@ -127,21 +128,17 @@ class World:
     def popup(self, txt, x, y, col=(255, 230, 120), big=False):
         self.texts.append(Text(txt, x, y, col, big))
 
-    def explode(self, x, y, size="small", sound=True, ground=False):
-        fr = assets.explosions[size]
-        self.fx_air.append(Effect(fr, x, y, fps=16 if size != "big" else 12, ground=ground))
-        n = {"tiny": 4, "small": 10, "mid": 18, "big": 30}[size]
-        for _ in range(n):
-            col = random.choice([(255, 220, 120), (240, 140, 50), (90, 90, 90), (60, 60, 60)])
-            self.fx_air.append(Debris(x, y, col, speed=60 + n * 4, life=0.7))
+    def explode(self, x, y, size="small", sound=True, ground=False, fuel=False):
+        vfx.explode(self, x, y, size, ground=ground, fuel=fuel)
         if sound:
-            audio.play({"tiny": "small_boom", "small": "boom", "mid": "boom", "big": "big_boom"}[size])
-        if size in ("mid", "big"):
-            self.shake(3 if size == "mid" else 7)
+            audio.play({"tiny": "small_boom", "small": "boom", "mid": "boom", "big": "big_boom",
+                        "huge": "big_boom"}[size])
+        if size in ("mid", "big", "huge"):
+            self.shake({"mid": 3, "big": 7, "huge": 10}[size])
 
     def clear_bullets(self):
         for b in self.ebullets:
-            self.fx_air.append(Effect(assets.pickups["silver"][:1] * 2, b.x, b.y, fps=12))
+            self.fx_air.append(vfx.Flash(assets.vfx["hit"], b.x, b.y, 0.12))
         self.ebullets.clear()
 
     def _new_cloud(self, y=None):
@@ -411,7 +408,8 @@ class World:
                     continue
                 if p.hit(b.dmg):
                     b.dead = True
-                    self.explode(p.x, p.y, "tiny", sound=False)
+                    vfx.hit(self, b.x, b.y)
+                    vfx.explode(self, p.x + random.uniform(-4, 4), p.y + random.uniform(-4, 4), "tiny")
                     break
                 b.dead = True
         for e in self.enemies:
@@ -429,13 +427,12 @@ class World:
                 self.collect(pk)
 
     def _hit_fx(self, b, e):
-        if random.random() < 0.5:
-            for _ in range(2):
-                self.fx_air.append(Debris(b.x, b.y, (255, 230, 150), speed=50, life=0.25))
+        if random.random() < 0.6:
+            vfx.hit(self, b.x, b.y - 2, armored=getattr(e, "armored", False))
         audio.play("hit_metal" if getattr(e, "armored", False) else "hit", 0.6)
 
     def ground_blast(self, x, y, radius, dmg):
-        self.explode(x, y, "small" if radius > 14 else "tiny", sound=True)
+        self.explode(x, y, "small" if radius > 14 else "tiny", sound=True, ground=True)
         self.decals.append([assets.g("crater", 7 if radius > 14 else 4, int(x) % 50), y, x])
         for g in self.ground:
             if not g.dead and (g.x - x) ** 2 + (g.y - y) ** 2 < (radius + g.r) ** 2:
@@ -464,7 +461,7 @@ class World:
         for i in range(10):
             def boom(i=i):
                 self.explode(random.uniform(20, FIELD_W - 20), random.uniform(30, H - 40),
-                             random.choice(("small", "mid")), sound=(i % 3 == 0))
+                             random.choice(("small", "mid")), sound=(i % 3 == 0), ground=True)
             self.later(0.25 + i * 0.07, boom)
 
         def hit_all():
@@ -488,14 +485,23 @@ class World:
         size = "mid" if big else "small"
         if not e.is_air:
             self.ground_kills += 1
-            if e.kind == "fuel":
+            fuel = e.kind == "fuel"
+            if fuel:
                 size = "big"
-                self.later(0.2, lambda: self.explode(e.x + 10, e.y - 6, "mid"))
+                self.later(0.2, lambda: self.explode(e.x + 10, e.y - 6, "mid", ground=True, fuel=True))
+                self.later(0.45, lambda: self.explode(e.x - 8, e.y + 4, "mid", ground=True, fuel=True,
+                                                      sound=False))
             self.wrecks.append(Wreck(self, e))
+            self.explode(e.x, e.y, size, ground=True, fuel=fuel)
+            if getattr(e, "wake", False):
+                vfx.water_burst(self, e.x, e.y, big)
         else:
             self.air_kills += 1
+            vfx.air_kill(self, e, heavy=big)
+            audio.play("boom" if not big else "big_boom")
+            if big:
+                self.shake(3)
         self.objective.on_kill(e)
-        self.explode(e.x, e.y, size, ground=not e.is_air)
         if mult > 1:
             self.popup(f"{sc}", e.x, e.y - 12, (255, 210, 90))
         val = e.d["coins"] * self.diff["coins"] * self.coin_scale
@@ -551,7 +557,8 @@ class World:
     def player_dead(self):
         p = self.player
         self.explode(p.x, p.y, "big")
-        self.state, self.state_t = "dead", 0.0
+        img = p.sprite.get(0, 0)
+        self.fx_air.append(vfx.FallingWreck(self, img, p.x, p.y, 0, 30, 2.0, heavy=True))
         self.banner = ("САМОЛЁТ СБИТ", "Миссия провалена")
         self.banner_t = 4.0
         audio.music(None)
@@ -619,10 +626,28 @@ class World:
                            mission=self.m["id"], time=self.t, crates=self.crates, stats=st)
 
     # ---------- отрисовка ----------
+    def _draw_water(self, s, top):
+        """Анимированные блики на гребнях волн, только там, где вода."""
+        fr = assets.vfx["water_glint"]
+        g = fr[int(self.t * 5) % len(fr)]
+        T = g.get_width()
+        ov = getattr(self, "_wov", None)
+        if ov is None:
+            ov = self._wov = pygame.Surface((FIELD_W, H))
+        oy = -((top + int(self.t * 3)) % T)
+        ox = -(int(self.t * 4) % T)
+        for yy in range(oy, H, T):
+            for xx in range(ox, FIELD_W, T):
+                ov.blit(g, (xx, yy))
+        ov.blit(self.terrain.water_mask, (0, 0), (0, top, FIELD_W, H), special_flags=pygame.BLEND_MULT)
+        s.blit(ov, (0, 0), special_flags=pygame.BLEND_ADD)
+
     def draw(self, s):
         t = self.terrain
         top = t.length - int(self.scroll) - H
         s.blit(t.surface, (0, 0), (0, max(0, top), FIELD_W, H))
+        if t.water_mask is not None:
+            self._draw_water(s, max(0, top))
         for img, y, x in self.decals:
             s.blit(img, (int(x - img.get_width() / 2), int(y - img.get_height() / 2)))
         for wr in self.wrecks:

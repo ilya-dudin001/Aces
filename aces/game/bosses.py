@@ -295,12 +295,20 @@ class Boss:
             if random.random() < 0.35:
                 ox = random.uniform(-50, 50)
                 oy = random.uniform(-50, 50)
-                w.explode(self.x + ox, self.y + oy, random.choice(("small", "mid")), sound=random.random() < 0.3)
+                w.explode(self.x + ox, self.y + oy, random.choice(("small", "mid")), sound=random.random() < 0.3,
+                          ground=self.ground)
             if self.dying <= 0:
                 self.dead = True
-                w.explode(self.x, self.y, "big", sound=True)
+                w.explode(self.x, self.y, "huge", sound=True, ground=self.ground)
+                if not self.ground and self.body is not None:
+                    from . import vfx
+                    a, b, side = vfx.split_sprite(self.body)
+                    w.fx_air.append(vfx.FallingWreck(w, b, self.x, self.y, 0, 20, 2.4, heavy=True, spin=50))
+                    w.fx_air.append(vfx.FallingWreck(w, a, self.x + side * 30, self.y, side * 40, 10, 2.0,
+                                                     heavy=True, spin=side * 140))
                 for k in range(5):
-                    w.explode(self.x + random.uniform(-40, 40), self.y + random.uniform(-40, 40), "mid")
+                    w.explode(self.x + random.uniform(-40, 40), self.y + random.uniform(-40, 40), "mid",
+                              ground=self.ground)
                 w.on_boss_dead(self)
             self.y += 12 * dt if not self.ground else 0
             return

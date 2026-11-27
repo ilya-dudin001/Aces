@@ -1,4 +1,5 @@
 """Главный цикл, ввод и менеджер сцен."""
+import math
 import sys
 import pygame
 
@@ -41,6 +42,7 @@ class Input:
         self.text = ""
         self._pad_prev = set()
         self._hat_prev = (0, 0)
+        self.map_pos = lambda p: p  # окно -> холст (задаёт Display)
         self.init_joy()
 
     def init_joy(self):
@@ -65,7 +67,7 @@ class Input:
                 if e.key in keys:
                     self.pressed_actions.add(act)
         elif e.type == pygame.MOUSEBUTTONDOWN:
-            self.mouse = e.pos
+            self.mouse = self.map_pos(e.pos)
             if e.button == 1:
                 self.click = True
                 self.mouse_held = True
@@ -74,7 +76,7 @@ class Input:
         elif e.type == pygame.MOUSEBUTTONUP and e.button == 1:
             self.mouse_held = False
         elif e.type == pygame.MOUSEMOTION:
-            self.mouse = e.pos
+            self.mouse = self.map_pos(e.pos)
             self.mouse_moved = True
         elif e.type == pygame.MOUSEWHEEL:
             self.wheel = e.y
@@ -160,8 +162,126 @@ class Scene:
         pass
 
 
+def _dpi_aware():
+    """Windows 10/11: отключаем растягивание окна системой (иначе при 125–150% всё мыльное)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
+class Display:
+    """Вывод внутреннего холста W×H в окно любого размера.
+
+    * целочисленное масштабирование (чёткие квадратные пиксели) с полями;
+    * если целый множитель не помещается — «sharp bilinear»: сначала nearest
+      до ближайшего большего целого, затем плавное уменьшение до размера окна.
+      Пиксели остаются резкими, но без неровной ширины столбцов;
+    * пропорции всегда сохраняются, объекты не растягиваются.
+    """
+
+    def __init__(self, fullscreen=False, mode="integer"):
+        self.mode = mode
+        self.fullscreen = False
+        self.windowed_size = self._default_window()
+        self.window = None
+        self.rect = pygame.Rect(0, 0, W, H)
+        self.scale = 1.0
+        self._big = None
+        self._open(self.windowed_size, False)
+        if fullscreen:
+            self.set_fullscreen(True)
+
+    @staticmethod
+    def _desktop():
+        try:
+            sizes = pygame.display.get_desktop_sizes()
+            if sizes:
+                return sizes[0]
+        except Exception:
+            pass
+        info = pygame.display.Info()
+        return info.current_w or 1280, info.current_h or 720
+
+    def _default_window(self):
+        dw, dh = self._desktop()
+        # место под панель задач и заголовок окна
+        aw, ah = dw - 40, dh - 110
+        k = max(1, min(aw // W, ah // H))
+        if k >= 2:
+            return W * k, H * k
+        f = min(aw / W, ah / H)
+        return max(W, int(W * f)), max(H, int(H * f))
+
+    def _open(self, size, full):
+        flags = pygame.FULLSCREEN if full else pygame.RESIZABLE
+        if full:
+            size = self._desktop()
+        try:
+            self.window = pygame.display.set_mode(size, flags, vsync=1)
+        except pygame.error:
+            self.window = pygame.display.set_mode(size, flags)
+        self.fullscreen = full
+        self.layout()
+
+    def layout(self):
+        ww, wh = self.window.get_size()
+        ki = min(ww // W, wh // H)
+        if self.mode == "integer" and ki >= 1:
+            self.scale = float(ki)
+        else:
+            self.scale = max(0.25, min(ww / W, wh / H))
+        sw, sh = int(W * self.scale), int(H * self.scale)
+        self.rect = pygame.Rect((ww - sw) // 2, (wh - sh) // 2, sw, sh)
+        self._big = None
+
+    def resized(self, size):
+        if not self.fullscreen:
+            self.windowed_size = (max(W // 2, size[0]), max(H // 2, size[1]))
+        self.layout()
+
+    def set_fullscreen(self, on):
+        if on == self.fullscreen:
+            return
+        if on:
+            self.windowed_size = self.window.get_size()
+        self._open(self.windowed_size, on)
+
+    def map_pos(self, pos):
+        x = (pos[0] - self.rect.x) / self.scale
+        y = (pos[1] - self.rect.y) / self.scale
+        return int(max(0, min(W - 1, x))), int(max(0, min(H - 1, y)))
+
+    def present(self, canvas):
+        win = self.window
+        r = self.rect
+        if r.x or r.y:
+            win.fill((0, 0, 0))
+        if self.scale == 1.0:
+            win.blit(canvas, r.topleft)
+        elif self.scale == int(self.scale):
+            if self._big is None or self._big.get_size() != r.size:
+                self._big = pygame.Surface(r.size)
+            pygame.transform.scale(canvas, r.size, self._big)
+            win.blit(self._big, r.topleft)
+        else:
+            k = math.ceil(self.scale)
+            if self._big is None or self._big.get_size() != (W * k, H * k):
+                self._big = pygame.Surface((W * k, H * k))
+            pygame.transform.scale(canvas, (W * k, H * k), self._big)
+            win.blit(pygame.transform.smoothscale(self._big, r.size), r.topleft)
+        pygame.display.flip()
+
+
 class App:
     def __init__(self):
+        _dpi_aware()
         try:
             pygame.mixer.pre_init(audio.SR, -16, 2, 512, allowedchanges=0)
         except TypeError:
@@ -170,18 +290,14 @@ class App:
         pygame.display.set_caption(TITLE)
         self.save = Save()
         st = self.save.d["settings"]
-        flags = pygame.SCALED | pygame.RESIZABLE
-        try:
-            self.window = pygame.display.set_mode((W, H), flags, vsync=1)
-        except pygame.error:
-            self.window = pygame.display.set_mode((W, H), flags)
+        self.display = Display(bool(st.get("fullscreen")), st.get("scale_mode", "integer"))
+        self.window = self.display.window
         self._set_icon()
-        if st.get("fullscreen"):
-            pygame.display.toggle_fullscreen()
         pygame.mouse.set_visible(True)
         self.canvas = pygame.Surface((W, H))
         self.clock = pygame.time.Clock()
         self.inp = Input()
+        self.inp.map_pos = self.display.map_pos
         font.init()
         audio.init()
         audio.set_volumes(st["sfx"], st["music"])
@@ -191,6 +307,7 @@ class App:
         self.fade_dir = 0
         self.running = True
         self.t = 0.0
+        self._fade_ov = pygame.Surface((W, H))
 
     def _set_icon(self):
         try:
@@ -215,8 +332,7 @@ class App:
             font.BIG.draw(c, "1944", W // 2, 150, ui.WHITE, align="center")
             ui.bar(c, W // 2 - 120, 220, 240, 8, frac, ui.YELLOW)
             font.FONT.draw(c, text, W // 2, 236, ui.GREY, align="center")
-            self.window.blit(c, (0, 0))
-            pygame.display.flip()
+            self.display.present(c)
 
         assets.load(progress)
         progress(1.0, "Настройка музыки...")
@@ -231,9 +347,10 @@ class App:
         self.fade_dir = 1
 
     def toggle_fullscreen(self):
-        pygame.display.toggle_fullscreen()
         st = self.save.d["settings"]
-        st["fullscreen"] = not st.get("fullscreen", False)
+        st["fullscreen"] = not self.display.fullscreen
+        self.display.set_fullscreen(st["fullscreen"])
+        self.window = self.display.window
         self.save.write()
 
     def quit(self):
@@ -251,6 +368,9 @@ class App:
             for e in pygame.event.get():
                 if e.type == pygame.QUIT:
                     self.quit()
+                elif e.type in (pygame.VIDEORESIZE, pygame.WINDOWSIZECHANGED):
+                    self.display.resized(self.display.window.get_size())
+                    continue
                 elif e.type == pygame.KEYDOWN and (e.key == pygame.K_F11 or
                                                     (e.key == pygame.K_RETURN and e.mod & pygame.KMOD_ALT)):
                     self.toggle_fullscreen()
@@ -273,10 +393,9 @@ class App:
                     self.fade = 0.0
                     self.fade_dir = 0
             if self.fade > 0:
-                ov = pygame.Surface((W, H))
+                ov = self._fade_ov
                 ov.fill((0, 0, 0))
                 ov.set_alpha(int(255 * self.fade))
                 self.canvas.blit(ov, (0, 0))
-            self.window.blit(self.canvas, (0, 0))
-            pygame.display.flip()
+            self.display.present(self.canvas)
         pygame.quit()

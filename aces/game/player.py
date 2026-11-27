@@ -1,6 +1,7 @@
 """Самолёт игрока: управление с инерцией, форсаж, «бочка», вооружение, ведомые."""
 import math
 import random
+import pygame
 
 from .. import assets, audio
 from ..config import FIELD_W, FIELD_X, H
@@ -347,21 +348,21 @@ class Player:
             b = frames[int(ph * 8) % 4] * self.roll_dir
             img = self.sprite.get(b, int(self.t * 30))
             k = abs(math.cos(ph * math.pi * 2))
-            import pygame
             img = pygame.transform.scale(img, (max(4, int(img.get_width() * (0.35 + 0.65 * k))), img.get_height()))
         else:
             b = int(round(self.bank))
             img = self.sprite.get(b, int(self.t * 30))
         s.blit(img, (int(self.x - img.get_width() / 2), int(self.y - img.get_height() / 2)))
         if self.muzzle > 0:
-            m = assets.bul["muzzle"]
+            lv = assets.vfx["muzzle"]
+            m = lv[0] if int(self.t * 40) % 2 else lv[1]
+            mw, mh = m.get_size()
             for gx, gy in self.sprite.guns[:4]:
-                s.blit(m, (int(self.x + gx - 2), int(self.y + gy - 4)))
+                s.blit(m, (int(self.x + gx - mw / 2), int(self.y + gy - mh / 2 - 3)), special_flags=pygame.BLEND_ADD)
         if self.wep_on:
             for gx, gy in self.sprite.engines:
                 s.fill((255, 200, 90), (int(self.x + gx), int(self.y + 14), 1, 2))
         if self.shield > 0:
-            import pygame
             r = 16 + int(math.sin(self.t * 5) * 1)
             pygame.draw.circle(s, (120, 190, 255), (int(self.x), int(self.y)), r, 1)
 

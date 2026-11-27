@@ -148,6 +148,10 @@ class Bullet:
             self.dead = True
 
     def draw(self, s):
+        if self.kind in ("mg", "mg2", "cannon", "rocket"):
+            g = assets.vfx["glow_y"]
+            s.blit(g, (int(self.x - g.get_width() / 2), int(self.y - g.get_height() / 2) - 1),
+                   special_flags=pygame.BLEND_ADD)
         s.blit(self.spr, (int(self.x - self.spr.get_width() / 2), int(self.y - self.spr.get_height() / 2)))
 
 
@@ -352,12 +356,15 @@ class AirEnemy:
             self.burn -= dt
             self.damage(self.burn_dps * dt, silent=True)
         # Дым при повреждениях
-        if self.hp < self.max_hp * 0.5:
+        frac = self.hp / self.max_hp
+        if frac < 0.6:
             self.smoke_t -= dt
             if self.smoke_t <= 0:
-                self.smoke_t = 0.07
-                w.fx_air.append(Effect(assets.smoke, self.x + random.uniform(-3, 3), self.y - self.r * 0.3,
-                                       fps=10, vy=-w.scroll_v * 0.2))
+                lvl = 3 if frac < 0.22 else (2 if frac < 0.42 else 1)
+                self.smoke_t = (0.11, 0.08, 0.05)[lvl - 1]
+                from . import vfx
+                ex, ey = random.choice(self.sprite.engines) if self.sprite.engines else (0, 0)
+                vfx.damage_smoke(w, self.x + ex, self.y + ey * 0.5 - self.r * 0.2, lvl)
         if m == "climb":
             if self.y < -40 and t > 1.5:
                 self.dead = self.escaped = True
