@@ -517,6 +517,10 @@ class GroundUnit:
                 a = math.radians(self.angle)
                 self.x += -math.sin(a) * self.speed * dt
                 self.wy += math.cos(a) * self.speed * dt
+            funnels = {"destroyer": (1, 11), "cargo": (21,)}.get(self.kind)
+            if funnels and random.random() < 0.18:
+                fx_, fy_ = self._rot(0, random.choice(funnels))
+                w.fx_air.append(Effect(assets.vfx["puff_grey"], fx_, fy_, fps=7, vy=-6, ground=True))
             if self.wake and random.random() < 0.5:
                 w.fx_ground.append(Effect(assets.splash, self.x + random.uniform(-3, 3), self.y + random.uniform(-6, 6),
                                           fps=10, ground=True))

@@ -413,12 +413,12 @@ def cloud(w=90, h=54, seed=0, tones=CLOUD_TONES):
     Y, X = np.mgrid[0:h, 0:w].astype(np.float32)
     th = BAYER[Y.astype(np.int32) % 4, X.astype(np.int32) % 4]
     D = np.full((h, w), -3.0, np.float32)
-    n = 6 + int(w / 18)
+    n = 5 + int(w / 32)
     for i in range(n):
-        u = rng.uniform(0.28, 0.72)
+        u = rng.uniform(0.25, 0.75)
         cx = w * u
-        cy = h * rng.uniform(0.42, 0.6) - (0.5 - abs(u - 0.5)) * h * 0.22
-        rx = w * rng.uniform(0.1, 0.19)
+        cy = h * rng.uniform(0.36, 0.64) - (0.5 - abs(u - 0.5)) * h * 0.3
+        rx = w * rng.uniform(0.1, 0.2)
         ry = min(rx * rng.uniform(0.7, 0.95), h * 0.3)
         D = np.maximum(D, 1 - np.hypot((X - cx) / rx, (Y - cy) / ry))
     nz = _fbm(X / 9.0, Y / 9.0, seed, 3)
@@ -426,7 +426,7 @@ def cloud(w=90, h=54, seed=0, tones=CLOUD_TONES):
     # затухание к краям спрайта: силуэт никогда не упирается в рамку
     ex = np.abs(X + 0.5 - w / 2) / (w / 2)
     ey = np.abs(Y + 0.5 - h / 2) / (h / 2)
-    D = D - np.clip(np.maximum(ex, ey) - 0.62, 0, 1) * 4.5
+    D = D - np.clip(np.hypot(ex, ey * 0.9) - 0.5, 0, 2) * 2.6
     # свет: разность плотности в направлении источника
     Ds = np.full_like(D, -3.0)
     Ds[3:, 3:] = D[:-3, :-3]
