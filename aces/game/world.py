@@ -7,7 +7,7 @@ import pygame
 from .. import assets, audio, data, font
 from ..config import FIELD_W, H
 from ..gfx import terrain as TR
-from .entities import Effect, Debris, Text, Pickup, GroundUnit, Wreck, prewarm
+from .entities import Effect, Text, Pickup, GroundUnit, Wreck, prewarm
 from .player import Player, Wingman
 from .bosses import Boss
 from .weather import Weather
@@ -739,20 +739,56 @@ class World:
         if self.boss is not None and self.boss.y > -60:
             from .. import ui
             b = self.boss
-            ui.bar(s, 20, 8, FIELD_W - 40, 5, b.frac(), (220, 60, 50), segments=10)
-            font.FONT.draw(s, b.name, FIELD_W // 2, 16, (255, 230, 200), align="center")
+            band = getattr(self, "_boss_band", None)
+            if band is None:
+                band = self._boss_band = pygame.Surface((FIELD_W - 24, 22), pygame.SRCALPHA)
+                band.fill((14, 16, 20, 170))
+                band.fill((255, 196, 72, 200), (0, 0, FIELD_W - 24, 1))
+            s.blit(band, (12, 3))
+            ui.lamp(s, 16, 8, int(self.t * 3) % 2, ui.RED, 7)
+            ui.bar(s, 28, 8, FIELD_W - 46, 5, b.frac(), (226, 64, 52), segments=10)
+            font.FONT.draw(s, b.name, FIELD_W // 2, 15, (255, 230, 200), align="center")
         if self.banner_t > 0:
-            a, b = self.banner
-            y = H // 2 - 40
-            band = pygame.Surface((FIELD_W, 44), pygame.SRCALPHA)
-            band.fill((0, 0, 0, 150))
-            s.blit(band, (0, y - 6))
-            bad = a.startswith(("ВНИМ", "САМ", "ЗАДАНИЕ ПРОВ"))
-            col = (255, 80, 60) if bad else (255, 220, 90)
-            if not a.startswith("ВНИМ") or int(self.banner_t * 4) % 2:
-                f = font.BIG if font.BIG.size(a)[0] < FIELD_W - 8 else font.FONT
-                f.draw(s, a, FIELD_W // 2, y, col, align="center")
-            font.FONT.draw(s, b, FIELD_W // 2, y + 22, (230, 230, 220), align="center")
+            self._draw_banner(s)
+
+    def _draw_banner(self, s):
+        """Баннер событий: полоса выезжает к центру, янтарные кромки, шевроны."""
+        a, b = self.banner
+        bad = a.startswith(("ВНИМ", "САМ", "ЗАДАНИЕ ПРОВ"))
+        col = (255, 84, 64) if bad else (255, 214, 90)
+        edge = (200, 50, 40) if bad else (255, 196, 72)
+        if getattr(self, "_banner_key", None) != self.banner:
+            self._banner_key = self.banner
+            self._banner_start = self.t
+        age = self.t - self._banner_start
+        k = min(1.0, age / 0.18)
+        out = min(1.0, self.banner_t / 0.25)
+        hh = int(46 * k * out)
+        if hh < 2:
+            return
+        y0 = H // 2 - 46
+        cy = y0 + 23
+        band = getattr(self, "_banner_band", None)
+        if band is None:
+            band = self._banner_band = pygame.Surface((FIELD_W, 46), pygame.SRCALPHA)
+            band.fill((10, 12, 16, 175))
+            for x in range(-46, FIELD_W, 12):
+                pygame.draw.line(band, (255, 255, 255, 7), (x, 45), (x + 45, 0), 4)
+        s.blit(band, (0, cy - hh // 2), (0, 23 - hh // 2, FIELD_W, hh))
+        s.fill(edge, (0, cy - hh // 2, FIELD_W, 1))
+        s.fill(edge, (0, cy + hh // 2 - 1, FIELD_W, 1))
+        if k < 1 or out < 1:
+            return
+        for i in range(3):
+            xo = 6 + i * 5
+            for sx in (xo, FIELD_W - xo - 3):
+                d = 1 if sx < FIELD_W // 2 else -1
+                pygame.draw.polygon(s, edge, [(sx + (0 if d > 0 else 3), cy - 4), (sx + (3 if d > 0 else 0), cy),
+                                              (sx + (0 if d > 0 else 3), cy + 4)])
+        if not a.startswith("ВНИМ") or int(self.banner_t * 4) % 2:
+            f = font.BIG if font.BIG.size(a)[0] < FIELD_W - 40 else font.FONT
+            f.draw(s, a, FIELD_W // 2, cy - 15, col, shadow=(30, 14, 8), align="center")
+        font.FONT.draw(s, b, FIELD_W // 2, cy + 7, (232, 232, 222), align="center")
 
 
 def data_weather(m):

@@ -196,7 +196,7 @@ class HUD:
             if y > 268:
                 break
         wt = data_weather(self.m).upper()
-        if font.FONT.size(wt)[0] > RR - R + 4:
+        if font.FONT.size(wt)[0] > RR - R - 2:
             wt = wt.split(",")[0]
         font.FONT.draw(s, wt, (FIELD_R + W) // 2, 280, ui.GREY, align="center")
         # маршрут: дорожка с отметками и силуэтом-маркером

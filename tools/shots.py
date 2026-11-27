@@ -13,9 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pygame  # noqa: E402
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else "shots"
-SCALE = int(sys.argv[2]) if len(sys.argv) > 2 else 2
-os.makedirs(OUT, exist_ok=True)
+OUT = "shots"
+SCALE = 2
 
 
 class FakeInp:
@@ -48,6 +47,10 @@ def save(app, name):
 
 
 def main():
+    global OUT, SCALE
+    OUT = sys.argv[1] if len(sys.argv) > 1 else "shots"
+    SCALE = int(sys.argv[2]) if len(sys.argv) > 2 else 2
+    os.makedirs(OUT, exist_ok=True)
     from aces.app import App
     from aces import campaign_data as C
     app = App()
