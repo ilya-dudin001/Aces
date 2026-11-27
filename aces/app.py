@@ -223,17 +223,18 @@ class Display:
         flags = pygame.FULLSCREEN if full else pygame.RESIZABLE
         if full:
             size = self._desktop()
-        try:
-            self.window = pygame.display.set_mode(size, flags, vsync=1)
-        except pygame.error:
-            self.window = pygame.display.set_mode(size, flags)
+        # Без vsync: в pygame-ce vsync у окна без SCALED/OPENGL создаёт SDL_Renderer,
+        # который на Windows перехватывает вывод — окно остаётся чёрным.
+        # Темп кадров держит clock.tick(FPS).
+        self.window = pygame.display.set_mode(size, flags)
         self.fullscreen = full
         self.layout()
 
     def layout(self):
         ww, wh = self.window.get_size()
         ki = min(ww // W, wh // H)
-        if self.mode == "integer" and ki >= 1:
+        # целый множитель ×1 на большом окне даёт крошечную картинку — тогда «во всё окно»
+        if self.mode == "integer" and (ki >= 2 or (ki == 1 and ww < W * 1.5 and wh < H * 1.5)):
             self.scale = float(ki)
         else:
             self.scale = max(0.25, min(ww / W, wh / H))
