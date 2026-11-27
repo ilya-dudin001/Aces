@@ -1,6 +1,7 @@
 """Игровой мир миссии: прокрутка, спавн, цели, погода, столкновения, состояния."""
 import math
 import random
+import zlib
 import pygame
 
 from .. import assets, audio, data, font
@@ -32,7 +33,7 @@ class World:
         self.tod = mission.get("time", "day")
         self.theater = "night" if self.tod == "night" else mission.get("theater")
         self.armor_theater = ARMOR_THEATER.get(mission["theme"], "grey")
-        seed = seed if seed is not None else (hash(mission["id"]) & 0xFFFF) * 7919 + 13
+        seed = seed if seed is not None else (zlib.crc32(mission["id"].encode()) & 0xFFFF) * 7919 + 13
         self.rnd = random.Random(seed)
         random.seed(seed)
         self.duration = mission["duration"]
