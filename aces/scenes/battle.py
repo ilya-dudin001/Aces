@@ -76,13 +76,20 @@ class BattleScene(Scene):
             ov = pygame.Surface((W, H), pygame.SRCALPHA)
             ov.fill((0, 0, 0, 150))
             surf.blit(ov, (0, 0))
-            ui.panel(surf, (W // 2 - 90, H // 2 - 70, 180, 140), "olive")
-            font.BIG.draw(surf, "ПАУЗА", W // 2, H // 2 - 58, ui.YELLOW, align="center")
+            ui.panel(surf, (W // 2 - 110, H // 2 - 90, 220, 190), "olive")
+            font.BIG.draw(surf, "ПАУЗА", W // 2, H // 2 - 78, ui.YELLOW, align="center")
+            font.FONT.draw(surf, f"МИССИЯ {self.mission['id']}  ·  СЛОЖНОСТЬ: {self.world.diff['name'].upper()}",
+                           W // 2, H // 2 - 56, ui.GREY, align="center")
             self.hit.clear()
             for i, t in enumerate(("ПРОДОЛЖИТЬ", "ЗАНОВО", "В ГЛАВНОЕ МЕНЮ")):
-                r = (W // 2 - 70, H // 2 - 26 + i * 28, 140, 22)
+                r = (W // 2 - 70, H // 2 - 40 + i * 28, 140, 22)
                 ui.button(surf, r, t, "hover" if i == self.sel else "normal")
                 self.hit.add(r, i)
+            hy = H // 2 + 48
+            for line in ("СТРЕЛКИ / WASD - ПОЛЁТ   X - АВИАУДАР",
+                         "SHIFT - ФОРСАЖ   C - БОЧКА   ESC - ПАУЗА"):
+                font.FONT.draw(surf, line, W // 2, hy, ui.GREY, align="center")
+                hy += 12
 
 
 TIPS = [

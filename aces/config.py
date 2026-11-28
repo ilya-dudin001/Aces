@@ -9,8 +9,8 @@ W, H = 640, 360
 FPS = 60
 
 # Игровое поле (вертикальная колонка по центру экрана)
-FIELD_X = 176
-FIELD_W = 288
+FIELD_X = 136
+FIELD_W = 368
 FIELD_R = FIELD_X + FIELD_W
 FIELD_H = H
 
