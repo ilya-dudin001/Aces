@@ -69,6 +69,10 @@ class Terrain:
         self.river_x = None
         self.matmap = None  # [wy//4, x//4]
         self.surface = None
+        # для 3D-инструментов (tools/voxel): карты в полном разрешении, индекс [wy, x]
+        self.raw_img = None
+        self.raw_mat = None
+        self.places = []  # (вид, x, wy, параметры) — дома и воронки
 
 
 def _curve(Ys, base, amp1, per1, amp2, per2, phase):
@@ -257,6 +261,7 @@ def generate(theme, length, width=288, seed=1):
     for _ in range(nc * length // 4000):
         stamps.append((ground.crater(rnd.randint(3, 7), rnd.randint(0, 99)),
                        rnd.randint(0, width), rnd.randint(0, length)))
+        T.places.append(("crater", stamps[-1][1], stamps[-1][2], stamps[-1][0].get_width()))
     # Деревни у дорог
     if T.road_x is not None and theme in ("normandy", "steppe", "winter", "desert"):
         th = {"winter": "winter", "desert": "desert"}.get(theme, "green")
@@ -267,8 +272,11 @@ def generate(theme, length, width=288, seed=1):
                     continue
                 side = rnd.choice((-1, 1))
                 xx = int(T.road_x[yy] + side * rnd.randint(9, 34))
-                stamps.append((ground.house(rnd.randint(0, 999), th), xx - 8, yy))
+                hseed = rnd.randint(0, 999)
+                stamps.append((ground.house(hseed, th), xx - 8, yy))
+                T.places.append(("house", xx, yy, hseed))
 
+    T.raw_img, T.raw_mat = img, mat
     # ---------- в Surface ----------
     img = img[::-1]  # верх картинки = конец уровня
     surf = pygame.surfarray.make_surface(np.ascontiguousarray(img.transpose(1, 0, 2)))

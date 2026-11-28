@@ -1,0 +1,169 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>html,body{margin:0;background:#000}</style>
+<script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
+import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
+import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
+import {ShaderPass} from 'three/addons/postprocessing/ShaderPass.js';
+import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
+
+const Q = new URLSearchParams(location.search);
+const W = +(Q.get('w') || 1110), H = +(Q.get('h') || 940);
+const PITCH = +(Q.get('pitch') || 28), DIST = +(Q.get('dist') || 300), FOV = +(Q.get('fov') || 40);
+const ALT = 44;                                   // высота плоскости полёта над землёй (мир. ед.)
+const r = new THREE.WebGLRenderer({antialias: true, preserveDrawingBuffer: true});
+r.setSize(W, H);
+r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
+r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 1.05;
+document.body.appendChild(r.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fb8c8);
+scene.fog = new THREE.Fog(0xb9c7c0, 420, 760);
+// камера: смотрит вперёд-вниз, PITCH — отклонение от вертикали
+const cam = new THREE.PerspectiveCamera(FOV, W / H, 10, 2000);
+const target = new THREE.Vector3(0, ALT * 0.6, 0);
+const pr = THREE.MathUtils.degToRad(PITCH);
+cam.position.set(0, target.y + DIST * Math.cos(pr), target.z + DIST * Math.sin(pr));
+cam.lookAt(target);
+
+scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x6a5a3a, 1.05));
+const sun = new THREE.DirectionalLight(0xffe2b8, 3.1);
+sun.position.set(-140, 220, 90); sun.castShadow = true;
+sun.shadow.mapSize.set(4096, 4096); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.6;
+Object.assign(sun.shadow.camera, {left: -300, right: 300, top: 300, bottom: -300, near: 10, far: 900});
+scene.add(sun);
+
+const loader = new GLTFLoader();
+const load = p => new Promise(res => loader.load(p, g => res(g.scene)));
+function prep(o, cast = true, recv = true) {
+  o.traverse(m => {
+    if (!m.isMesh) return;
+    m.castShadow = cast; m.receiveShadow = recv;
+    m.material.vertexColors = true;
+    if (m.material.name === 'voxel_water') { m.material.transparent = true; m.material.opacity = 0.8; m.castShadow = false; }
+    if (m.material.name === 'voxel_glass') { m.material.transparent = true; }
+  });
+  return o;
+}
+function propDisc(plane, r) {
+  plane.traverse(n => {
+    if (!n.name.startsWith('Prop')) return;
+    n.rotation.z = Math.random() * 6.28;
+    n.traverse(m => { if (m.isMesh) { m.material = m.material.clone(); m.material.transparent = true; m.material.opacity = 0.45; m.castShadow = false; } });
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(r, 32),
+      new THREE.MeshBasicMaterial({color: 0xe8e4d8, transparent: true, opacity: 0.22, depthWrite: false}));
+    n.add(disc);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(r * 0.92, r, 40),
+      new THREE.MeshBasicMaterial({color: 0xf0d070, transparent: true, opacity: 0.5, depthWrite: false}));
+    n.add(ring);
+  });
+}
+const glow = (c, i = 1) => new THREE.MeshStandardMaterial({color: c, emissive: c, emissiveIntensity: i});
+
+(async () => {
+  const world = prep(await load('assets/normandy_test.glb'), false, true);
+  world.traverse(m => { if (m.isMesh && m.parent && m.parent.name !== 'Terrain' && m.name !== 'Terrain') m.castShadow = true; });
+  scene.add(world);
+  const spit = await load('assets/planes/spitfire.glb');
+  const bf = await load('assets/planes/bf109.glb');
+
+  // игрок
+  const player = prep(spit.clone(true));
+  player.position.set(4, ALT + 6, 66); player.rotation.z = -0.12;
+  player.scale.setScalar(1.3);
+  propDisc(player, 6); scene.add(player);
+  // звено Bf 109
+  const pos = [[-74, -62, 0.25], [-22, -82, -0.1], [34, -96, 0.0], [88, -70, -0.25], [-40, -18, 0.35]];
+  const enemies = pos.map(([x, z, bank], i) => {
+    const e = prep(bf.clone(true));
+    e.position.set(x, ALT + 10 + i * 2, z); e.rotation.set(0.12, Math.PI, bank);
+    e.scale.setScalar(1.3); propDisc(e, 5); scene.add(e); return e;
+  });
+  // взрыв на месте одного из врагов
+  const ex = new THREE.Group(); ex.position.set(44, ALT + 14, -48); scene.add(ex);
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  for (let i = 0; i < 70; i++) {
+    const s = rnd(1.6, 4.2), d = Math.pow(Math.random(), 0.6) * 13;
+    const v = new THREE.Vector3(rnd(-1, 1), rnd(-0.6, 1), rnd(-1, 1)).normalize().multiplyScalar(d);
+    const hot = d < 6 ? 0xfff2b0 : d < 10 ? 0xffa030 : 0xe05a18;
+    const c = new THREE.Mesh(new THREE.BoxGeometry(s, s, s), glow(hot, d < 6 ? 3.2 : 2.0));
+    c.position.copy(v); c.rotation.set(rnd(0, 3), rnd(0, 3), rnd(0, 3)); ex.add(c);
+  }
+  for (let i = 0; i < 26; i++) {
+    const s = rnd(1.2, 3), c = new THREE.Mesh(new THREE.BoxGeometry(s, s, s),
+      new THREE.MeshStandardMaterial({color: i % 3 ? 0x2a2622 : 0x4a443c}));
+    const v = new THREE.Vector3(rnd(-1, 1), rnd(-0.2, 1), rnd(-1, 1)).normalize().multiplyScalar(rnd(14, 30));
+    c.position.copy(v); c.rotation.set(rnd(0, 3), rnd(0, 3), rnd(0, 3)); c.castShadow = true; ex.add(c);
+  }
+  // пули игрока: парные трассеры
+  for (let k = 0; k < 4; k++) for (const sx of [-5, 5]) {
+    const b = new THREE.Mesh(new THREE.CapsuleGeometry(0.7, 6, 4, 8), glow(0xffe070, 2.4));
+    b.rotation.x = Math.PI / 2; b.position.set(4 + sx, ALT + 6, 40 - k * 24); scene.add(b);
+  }
+  // вражеские пули: светящиеся шарики веером
+  for (const e of enemies.slice(0, 4)) for (let k = 0; k < 4; k++) for (const a of [-0.35, 0, 0.35]) {
+    if (Math.random() < 0.35) continue;
+    const d = 12 + k * 15;
+    const b = new THREE.Mesh(new THREE.SphereGeometry(1.5, 10, 8), glow(0xff8a30, 2.6));
+    b.position.set(e.position.x + Math.sin(a) * d, e.position.y - 2, e.position.z + Math.cos(a) * d);
+    scene.add(b);
+  }
+  // зенитные вспышки
+  world.traverse(n => {
+    if (n.name.startsWith('flak38')) {
+      const f = new THREE.Mesh(new THREE.SphereGeometry(2.2, 10, 8), glow(0xffd070, 4));
+      f.position.set(n.position.x, n.position.y + 9, n.position.z - 6); scene.add(f);
+    }
+  });
+  // монета и ящик «P»
+  const coin = new THREE.Mesh(new THREE.CylinderGeometry(5, 5, 1.6, 20), new THREE.MeshStandardMaterial({color: 0xf2c030, metalness: 0.6, roughness: 0.35, emissive: 0x403000}));
+  coin.rotation.set(1.2, 0, 0.3); coin.position.set(-52, ALT + 4, -4); coin.castShadow = true; scene.add(coin);
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const cx = cv.getContext('2d'); cx.fillStyle = '#b07028'; cx.fillRect(0, 0, 64, 64);
+  cx.strokeStyle = '#5a3610'; cx.lineWidth = 6; cx.strokeRect(3, 3, 58, 58);
+  cx.fillStyle = '#ffe6a0'; cx.font = 'bold 44px sans-serif'; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText('P', 32, 35);
+  const tex = new THREE.CanvasTexture(cv); tex.magFilter = THREE.NearestFilter; tex.colorSpace = THREE.SRGBColorSpace;
+  const crate = new THREE.Mesh(new THREE.BoxGeometry(9, 9, 9), new THREE.MeshStandardMaterial({map: tex, emissive: 0x332000}));
+  crate.position.set(48, ALT + 2, 8); crate.rotation.set(0.3, 0.6, 0); crate.castShadow = true; scene.add(crate);
+  // воксельные облака выше самолётов
+  const cloudMat = new THREE.MeshStandardMaterial({color: 0xffffff, transparent: true, opacity: 0.9, roughness: 1});
+  function cloud(x, z, n) {
+    const g = new THREE.Group(); g.position.set(x, ALT + 46, z);
+    for (let i = 0; i < n; i++) {
+      const s = rnd(6, 11), c = new THREE.Mesh(new THREE.BoxGeometry(s, s * 0.7, s), cloudMat);
+      c.position.set(rnd(-16, 16), rnd(0, 6), rnd(-10, 10)); c.castShadow = true; g.add(c);
+    }
+    scene.add(g);
+  }
+  cloud(-112, -110, 16); cloud(126, -126, 14); cloud(-120, 70, 12);
+
+  // постобработка: свечение, тёплая цветокоррекция, размытие дальнего плана (tilt-shift)
+  const comp = new EffectComposer(r);
+  comp.addPass(new RenderPass(scene, cam));
+  comp.addPass(new UnrealBloomPass(new THREE.Vector2(W, H), 0.55, 0.5, 0.92));
+  const grade = new ShaderPass({
+    uniforms: {tDiffuse: {value: null}, sat: {value: 1.22}, warm: {value: new THREE.Vector3(1.05, 1.0, 0.92)}},
+    vertexShader: 'varying vec2 vUv; void main(){vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+    fragmentShader: `uniform sampler2D tDiffuse; uniform float sat; uniform vec3 warm; varying vec2 vUv;
+      void main(){ vec4 c=texture2D(tDiffuse,vUv); float l=dot(c.rgb,vec3(0.299,0.587,0.114));
+      c.rgb=mix(vec3(l),c.rgb,sat)*warm; gl_FragColor=c; }`});
+  comp.addPass(grade);
+  const tilt = new ShaderPass({
+    uniforms: {tDiffuse: {value: null}, res: {value: new THREE.Vector2(W, H)}},
+    vertexShader: 'varying vec2 vUv; void main(){vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+    fragmentShader: `uniform sampler2D tDiffuse; uniform vec2 res; varying vec2 vUv;
+      void main(){ float k=smoothstep(0.78,1.0,vUv.y)*3.0; vec4 s=vec4(0.0); float w=0.0;
+        for(int x=-3;x<=3;x++) for(int y=-3;y<=3;y++){ float g=exp(-float(x*x+y*y)/8.0);
+          s+=texture2D(tDiffuse,vUv+vec2(float(x),float(y))*k/res)*g; w+=g; }
+        gl_FragColor=s/w; }`});
+  comp.addPass(tilt);
+  comp.addPass(new OutputPass());
+  comp.render();
+  window.done = true;
+})();
+</script>

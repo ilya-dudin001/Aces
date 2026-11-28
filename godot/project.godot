@@ -1,0 +1,21 @@
+; Асы Неба: 1944 — проба воксельного стиля (этап 0).
+; Ассеты генерируются «печью»: python -m tools.voxel.bake (из корня репозитория).
+
+config_version=5
+
+[application]
+
+config/name="Aces of the Sky 1944 - Voxel Style Test"
+run/main_scene="res://scenes/style_test.tscn"
+config/features=PackedStringArray("4.3", "Forward Plus")
+
+[display]
+
+window/size/viewport_width=1110
+window/size/viewport_height=940
+
+[rendering]
+
+anti_aliasing/quality/msaa_3d=2
+lights_and_shadows/directional_shadow/size=8192
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=3

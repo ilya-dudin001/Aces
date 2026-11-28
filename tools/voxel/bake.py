@@ -1,0 +1,81 @@
+"""«Печь» воксельных ассетов: python -m tools.voxel.bake [каталог]
+
+Пишет .glb в godot/assets/voxel/ (по умолчанию):
+  planes/<id>.glb        — все самолёты игрока, противника, союзники; винты отдельными узлами;
+  props/<имя>.glb        — деревья, дома, церковь, мост, укрепления, танк, радар;
+  normandy_test.glb      — тестовый кусок Нормандии из генератора местности игры
+                           со всеми объектами, расставленными как на референсе.
+"""
+import os
+import sys
+import time
+
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+from aces.gfx import plane_specs as S  # noqa: E402
+
+from . import gltf, mesher, planes3d, props  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_OUT = os.path.join(ROOT, "godot", "assets", "voxel")
+
+
+def to_gl(p):
+    """Мировые (x, y вперёд, z вверх) → glTF (X, Y вверх, −Z вперёд)."""
+    return (p[0], p[2], -p[1])
+
+
+def plane_scene(pid, spec):
+    g, prs = planes3d.build(spec)
+    sc = gltf.Scene()
+    root = sc.add_node(pid, sc.add_mesh(pid, mesher.build_all(g)))
+    for name, pg, hub in prs:
+        sc.add_node(name, sc.add_mesh(name, mesher.build_all(pg)), translation=to_gl(hub), parent=root)
+    return sc
+
+
+def model_scene(name, grid):
+    sc = gltf.Scene()
+    sc.add_node(name, sc.add_mesh(name, mesher.build_all(grid)))
+    return sc
+
+
+PROP_MODELS = {
+    **{f"tree_{i}": (lambda i=i: props.tree(100 + i)) for i in range(6)},
+    **{f"tree_dark_{i}": (lambda i=i: props.tree(200 + i, dark=True)) for i in range(4)},
+    **{f"bush_{i}": (lambda i=i: props.bush(300 + i)) for i in range(3)},
+    **{f"house_{i}": (lambda i=i: props.house(400 + i)) for i in range(6)},
+    "barn": lambda: props.barn(1),
+    "church": lambda: props.church(1),
+    "bridge": lambda: props.bridge(40),
+    "sandbags": lambda: props.sandbag_ring(),
+    "flak38": props.flak38,
+    "panzer4": props.panzer4,
+    "radar": props.radar,
+}
+
+
+def main(out=DEFAULT_OUT, only=None):
+    t0 = time.time()
+    os.makedirs(os.path.join(out, "planes"), exist_ok=True)
+    os.makedirs(os.path.join(out, "props"), exist_ok=True)
+    if only in (None, "planes"):
+        for group in (S.PLAYER, S.ENEMY, S.ALLY):
+            for pid, spec in group.items():
+                plane_scene(pid, spec).write(os.path.join(out, "planes", pid + ".glb"))
+        print(f"самолёты: {time.time() - t0:.1f} с")
+    if only in (None, "props"):
+        for name, fn in PROP_MODELS.items():
+            model_scene(name, fn()).write(os.path.join(out, "props", name + ".glb"))
+        print(f"объекты: {time.time() - t0:.1f} с")
+    if only in (None, "terrain"):
+        from . import terrain3d
+        terrain3d.bake_normandy_test(os.path.join(out, "normandy_test.glb"))
+        print(f"местность: {time.time() - t0:.1f} с")
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    main(args[0] if args and not args[0].startswith("--") else DEFAULT_OUT,
+         next((a[2:] for a in args if a.startswith("--")), None))

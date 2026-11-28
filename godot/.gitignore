@@ -1,0 +1,4 @@
+# кэш редактора Godot
+.godot/
+# ассеты генерируются: python -m tools.voxel.bake
+assets/voxel/

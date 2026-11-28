@@ -1,0 +1,9 @@
+{
+  "name": "aces-voxel-preview",
+  "private": true,
+  "description": "Проверочный рендер воксельных ассетов (three.js) и валидация glb",
+  "dependencies": {
+    "three": "0.160.0",
+    "gltf-validator": "2.0.0-dev.3.9"
+  }
+}

@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>html,body{margin:0;background:#556}</style>
+<script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+const W = 1600, H = 900;
+const r = new THREE.WebGLRenderer({antialias: true, preserveDrawingBuffer: true});
+r.setSize(W, H); r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
+r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 1.1;
+document.body.appendChild(r.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x7d8f6a);
+const cam = new THREE.PerspectiveCamera(30, W / H, 1, 1000);
+cam.position.set(0, 260, 120); cam.lookAt(0, 0, 0);
+scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x50603a, 1.2));
+const sun = new THREE.DirectionalLight(0xfff0d8, 2.6); sun.position.set(-40, 80, 30); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, {left: -80, right: 80, top: 80, bottom: -80});
+scene.add(sun);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({color: 0x7d8f6a}));
+ground.rotation.x = -Math.PI / 2; ground.position.y = -16; ground.receiveShadow = true; scene.add(ground);
+const names = new URLSearchParams(location.search).get('m').split(',');
+const loader = new GLTFLoader();
+let n = 0;
+names.forEach((nm, i) => loader.load(nm + '.glb', g => {
+  g.scene.traverse(o => { if (o.isMesh) { o.castShadow = true; o.material.vertexColors = true; } });
+  const cols = Math.min(names.length, 6);
+  g.scene.position.set(((i % cols) - (cols - 1) / 2) * 52, 0, Math.floor(i / cols) * 62 - 70);
+  scene.add(g.scene);
+  if (++n === names.length) { r.render(scene, cam); window.done = true; }
+}));
+</script>
