@@ -16,6 +16,8 @@ class BattleScene(Scene):
     def __init__(self, app, mission):
         super().__init__(app)
         self.mission = mission
+        # два боевых трека чередуются по миссиям: металкор и скейт-панк
+        self.music = "battle" if mission.get("index", 0) % 2 == 0 else "battle_b"
         st = app.save.d["settings"]
         self.lo = Loadout(app.save)
         self.world = World(mission, self.lo, st.get("difficulty", 1))

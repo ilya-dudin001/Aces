@@ -1,4 +1,4 @@
-"""Синтезированные звуки и чиптюн-музыка (numpy, без внешних файлов)."""
+"""Синтезированные звуки и рок-саундтрек (numpy, без внешних файлов; композиции — aces/music.py)."""
 import numpy as np
 import pygame
 
@@ -129,116 +129,16 @@ def _make_sfx():
 
 
 # ---------------- Музыка ----------------
-NOTE = {"C": -9, "C#": -8, "D": -7, "D#": -6, "E": -5, "F": -4, "F#": -3, "G": -2, "G#": -1, "A": 0,
-        "A#": 1, "B": 2}
-
-
-def _freq(name):
-    if name in ("-", "."):
-        return 0
-    if name[1:2] == "#":
-        n, o = name[:2], int(name[2:])
-    else:
-        n, o = name[:1], int(name[1:])
-    return 440.0 * 2 ** ((NOTE[n] + (o - 4) * 12) / 12)
-
-
-def _seq(notes, step, wave, duty=0.5, vol=1.0, decay=1.5):
-    out = []
-    for item in notes.split():
-        if "*" in item:
-            nm, k = item.split("*")
-            k = int(k)
-        else:
-            nm, k = item, 1
-        n = int(step * k * SR)
-        f = _freq(nm)
-        if nm == "-" and out:
-            # продление — тишина
-            out.append(np.zeros(n))
-            continue
-        if f == 0:
-            out.append(np.zeros(n))
-            continue
-        if wave == "sq":
-            w = _square(f, n, duty)
-        else:
-            w = _tri(f, n)
-        out.append(w * _env(n, 0.004, curve=decay) * vol)
-    return np.concatenate(out)
-
-
-def _drums(pattern, step, bars):
-    out = []
-    for _ in range(bars):
-        for ch in pattern:
-            n = int(step * SR)
-            if ch == "k":
-                w = _tri(np.linspace(150, 40, n), n) * _env(n, curve=3) * 0.9
-            elif ch == "s":
-                w = _lp_fast(_noise(n, 11), 0.5) * _env(n, curve=3) * 0.5
-            elif ch == "h":
-                w = _noise(n, 12) * _env(n, curve=8) * 0.18
-            else:
-                w = np.zeros(n)
-            out.append(w)
-    return np.concatenate(out)
-
-
-def _mix(*tracks):
-    n = min(len(t) for t in tracks)
-    return sum(t[:n] for t in tracks)
-
-
-TRACKS = {
-    "menu": dict(step=0.16,
-                 lead="E4*2 G4 A4 B4*2 A4 G4 E4*2 D4 E4 G4*4 "
-                      "A4*2 B4 C5 D5*2 C5 B4 A4*2 G4 A4 B4*4 "
-                      "C5*2 B4 A4 G4*2 E4 G4 A4*2 G4 E4 D4*4 "
-                      "E4*2 G4 B4 D5*2 B4 G4 A4*3 G4 E4*4",
-                 bass="E2*4 E2*4 C3*4 D3*4 A2*4 A2*4 G2*4 B2*4 "
-                      "C3*4 C3*4 A2*4 D3*4 E2*4 G2*4 A2*4 E2*4",
-                 drums="k.h.s.h.k.k.s.h.", bars=8, decay=1.2),
-    "battle": dict(step=0.12,
-                   lead="A4 A4 C5 A4 E5 D5 C5 B4 A4 A4 C5 E5 G5*2 E5*2 "
-                        "F5 F5 E5 D5 C5 D5 E5 C5 B4 G4 B4 D5 E5*4 "
-                        "A4 A4 C5 A4 E5 D5 C5 B4 A4 C5 E5 A5 G5*2 E5*2 "
-                        "F5 E5 D5 C5 B4 C5 D5 B4 A4*4 E4*4",
-                   bass="A2 A3 A2 A3 A2 A3 A2 A3 F2 F3 F2 F3 G2 G3 G2 G3 "
-                        "D2 D3 D2 D3 F2 F3 F2 F3 E2 E3 E2 E3 E2 E3 G#2 G#3 "
-                        "A2 A3 A2 A3 A2 A3 A2 A3 F2 F3 F2 F3 G2 G3 G2 G3 "
-                        "D2 D3 F2 F3 E2 E3 E2 E3 A2 A3 A2 A3 A2 A3 A2 A3",
-                   drums="k.h.s.hkk.h.s.hh", bars=4, decay=1.6),
-    "boss": dict(step=0.11,
-                 lead="E5 E5 D#5 E5 B4 B4 A#4 B4 G4 G4 F#4 G4 E4*4 "
-                      "F5 F5 E5 F5 C5 C5 B4 C5 A4 A4 G#4 A4 F4*4 "
-                      "E5 G5 E5 B4 E5 G5 E5 B4 D#5 F#5 D#5 B4 D#5 F#5 B5*2 "
-                      "C6 B5 A5 G5 F#5 E5 D#5 E5 B4*4 E4*4",
-                 bass="E2 E2 E3 E2 E2 E2 E3 E2 E2 E2 E3 E2 E2 E3 E2 E3 "
-                      "F2 F2 F3 F2 F2 F2 F3 F2 F2 F2 F3 F2 F2 F3 F2 F3 "
-                      "E2 E3 E2 E3 E2 E3 E2 E3 B1 B2 B1 B2 B1 B2 B1 B2 "
-                      "C2 C3 C2 C3 B1 B2 B1 B2 E2 E3 E2 E3 E2 E3 E2 E3",
-                 drums="k.hkshk.k.hkshkh", bars=4, decay=1.8),
-    "hangar": dict(step=0.2,
-                   lead="C5*2 E5 G5 A5*2 G5*2 F5 E5 D5 E5 C5*4 "
-                        "D5*2 F5 A5 B5*2 A5*2 G5 F5 E5 D5 C5*4",
-                   bass="C3*4 A2*4 F2*4 G2*4 D3*4 G2*4 C3*4 G2*4",
-                   drums="k...h...s...h...", bars=4, decay=1.0),
-}
-
-
 def _make_track(name):
-    d = TRACKS[name]
-    step = d["step"]
-    lead = _seq(d["lead"], step, "sq", 0.25, 0.32, d.get("decay", 1.5))
-    echo = np.concatenate([np.zeros(int(step * 1.5 * SR)), lead])[:len(lead)] * 0.35
-    bass = _seq(d["bass"], step, "tri", vol=0.55, decay=0.6)
-    n = max(len(lead), len(bass))
-    lead = np.resize(lead, n)
-    echo = np.resize(echo, n)
-    bass = np.resize(bass, n)
-    dr = _drums(d["drums"], step, int(np.ceil(n / (len(d["drums"]) * step * SR))) + 1)[:n]
-    return _to_sound(_mix(lead, echo, bass, dr * 0.8), 0.6)
+    """Рок/металкор-трек из aces/music.py: стерео, MIDI + bitcrush."""
+    from . import music as M
+    out = M.render(M.SONGS[name], SR) * M.SONGS[name].get("gain", 0.9)
+    data = (np.clip(out, -1, 1) * 32000).astype(np.int16)
+    if _channels == 1:
+        data = data.mean(axis=1).astype(np.int16)
+    elif _channels > 2:
+        data = np.repeat(data, (_channels + 1) // 2, axis=1)[:, :_channels]
+    return pygame.sndarray.make_sound(np.ascontiguousarray(data))
 
 
 def init():
@@ -306,6 +206,7 @@ def set_volumes(sfx, mus):
 def prewarm():
     if not _enabled:
         return
-    for k in TRACKS:
+    from . import music as M
+    for k in M.SONGS:
         if k not in _music:
             _music[k] = _make_track(k)
