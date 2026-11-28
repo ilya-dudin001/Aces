@@ -16,8 +16,8 @@ from aces.game import levelgen
 from aces.gfx import terrain as TR
 from aces.config import H, FIELD_W
 
-from . import gltf, mesher, props
-from .vox import Grid, Palette, SOLID, WATER
+from . import gltf, mesher
+from .vox import Grid, Palette, WATER
 
 TV = 2.0                 # размер вокселя местности
 WIN_W, WIN_L = 416, 512  # окно в пикселях карты: поле 288 px + поля по бокам под перспективу

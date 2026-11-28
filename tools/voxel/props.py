@@ -10,7 +10,7 @@ import random
 
 import numpy as np
 
-from aces.util import shade, mix, vnoise
+from aces.util import shade, vnoise
 
 from .vox import Grid, Palette
 

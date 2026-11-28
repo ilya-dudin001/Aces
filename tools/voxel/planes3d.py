@@ -12,7 +12,7 @@ import numpy as np
 from aces.gfx import planes as P
 from aces.util import shade, mix, hash2
 
-from .vox import Grid, Palette, SOLID, GLASS
+from .vox import Grid, Palette, GLASS
 
 K = 1.5                    # вокселей на пиксель спрайта
 VS = 1.0 / K               # размер вокселя в мировых единицах
