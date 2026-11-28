@@ -9,6 +9,7 @@ from .common import top_bar, bottom_hint
 from .hangar import hangar_bg, draw_plane_big
 from ..icons_proxy import get as icon
 from ..game.loadout import Loadout
+from .. import sandbox as SB
 
 
 def rarity_frame(s, r, rar, sel=False):
@@ -55,7 +56,10 @@ class EquipmentScene(Scene):
 
     def available(self, part):
         sv = self.app.save
-        return sv.owns_part(part["id"]) or (part["price"] > 0 and sv.missions_done() >= part["unlock"])
+        return sv.owns_part(part["id"]) or SB.part_for_sale(sv, part)
+
+    def price(self, part):
+        return SB.part_price(self.app.save, part)
 
     def act(self, what=None):
         sv = self.app.save
@@ -69,15 +73,15 @@ class EquipmentScene(Scene):
         if what == "buy":
             if owned:
                 return
-            if part["price"] == 0:
+            if self.price(part) == 0:
                 audio.play("deny")
                 self.say("ТОЛЬКО ИЗ ТРОФЕЙНЫХ ЯЩИКОВ И ЗА ДОСТИЖЕНИЯ")
                 return
-            if sv.missions_done() < part["unlock"]:
+            if not self.available(part):
                 audio.play("deny")
                 self.say(f"ОТКРОЕТСЯ ПОСЛЕ {part['unlock']} ПРОЙДЕННЫХ МИССИЙ")
                 return
-            if not sv.spend(part["price"]):
+            if not sv.spend(self.price(part)):
                 audio.play("deny")
                 self.say("НЕДОСТАТОЧНО МОНЕТ")
                 return
@@ -261,10 +265,11 @@ class EquipmentScene(Scene):
                 ui.pips(s, r.left + 36, r.top + 17, lv, PD.max_level(part), rc, size=5)
                 if eq.get(part["cat"]) == part["id"]:
                     font.FONT.draw(s, "СТОИТ", r.right - 6, r.top + 18, ui.GREEN, align="right")
-            elif part["price"] == 0:
+            elif self.price(part) == 0:
                 font.FONT.draw(s, "ТРОФЕЙ", r.left + 36, r.top + 18, rc)
             elif avail:
-                ui.coins(s, r.left + 40, r.top + 18, part["price"], ui.YELLOW if sv.coins >= part["price"] else ui.RED)
+                pr = self.price(part)
+                ui.coins(s, r.left + 40, r.top + 18, pr, ui.YELLOW if sv.coins >= pr else ui.RED)
             else:
                 s.blit(icon("lock"), (r.right - 18, r.top + 14))
                 font.FONT.draw(s, f"МИССИЙ: {part['unlock']}", r.left + 36, r.top + 18, ui.DGREY)
@@ -309,11 +314,11 @@ class EquipmentScene(Scene):
         ui.panel(s, br, "olive")
         bw = br.width - 12
         if not owned:
-            if part["price"] == 0:
+            if self.price(part) == 0:
                 ui.button(s, (br.left + 6, br.top + 6, bw, 20), "ТРОФЕЙНАЯ ДЕТАЛЬ", "disabled")
             else:
-                ok = self.available(part) and sv.coins >= part["price"]
-                ui.button(s, (br.left + 6, br.top + 6, bw, 20), f"КУПИТЬ {fmt_money(part['price'])}",
+                ok = self.available(part) and sv.coins >= self.price(part)
+                ui.button(s, (br.left + 6, br.top + 6, bw, 20), f"КУПИТЬ {fmt_money(self.price(part))}",
                           "active" if ok else "disabled", icon="coin")
                 self.hit.add((br.left + 6, br.top + 6, bw, 20), "buy")
         else:

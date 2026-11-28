@@ -196,6 +196,8 @@ def chapter_final(ch):
 
 
 def mission_unlocked(save, mid):
+    if save.d.get("sandbox"):
+        return True
     m = MISSION_BY_ID[mid]
     ch = CHAPTER_BY_ID[m["chapter"]]
     if not chapter_unlocked(save, ch["id"]):
@@ -206,7 +208,7 @@ def mission_unlocked(save, mid):
 
 
 def chapter_unlocked(save, cid):
-    if cid == 1:
+    if cid == 1 or save.d.get("sandbox"):
         return True
     prev = CHAPTER_BY_ID[cid - 1]
     return save.stars(chapter_final(prev)) > 0

@@ -289,7 +289,9 @@ class App:
             pygame.mixer.pre_init(audio.SR, -16, 2, 512)
         pygame.init()
         pygame.display.set_caption(TITLE)
-        self.save = Save()
+        self.career = Save()
+        self.save = self.career
+        self._sandbox = None
         st = self.save.d["settings"]
         self.display = Display(bool(st.get("fullscreen")), st.get("scale_mode", "integer"))
         self.window = self.display.window
@@ -354,8 +356,28 @@ class App:
         self.window = self.display.window
         self.save.write()
 
+    # --- режимы: карьера / песочница ---
+    @property
+    def in_sandbox(self):
+        return self.save is not self.career
+
+    def set_mode(self, sandbox):
+        """Переключает активный профиль. Настройки (звук, экран) общие."""
+        from .save import Save
+        self.save.write()
+        if sandbox:
+            if self._sandbox is None:
+                self._sandbox = Save(sandbox=True)
+            self._sandbox.d["settings"] = self.career.d["settings"]
+            self.save = self._sandbox
+        else:
+            self.save = self.career
+        self.save.write()
+
     def quit(self):
         self.save.write()
+        if self.save is not self.career:
+            self.career.write()
         self.running = False
 
     def run(self, first_scene_factory):

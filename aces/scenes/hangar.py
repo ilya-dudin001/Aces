@@ -73,7 +73,7 @@ class HangarScene(Scene):
         return data.PLANES[self.sel]
 
     def unlocked(self, p):
-        return self.app.save.missions_done() >= p["unlock"]
+        return self.app.save.d.get("sandbox") or self.app.save.missions_done() >= p["unlock"]
 
     def action(self):
         sv = self.app.save
@@ -474,19 +474,26 @@ class SkinsScene(Scene):
         self.msg = ""
         self.msg_t = 0
 
+    def unlock(self, sk):
+        """Условие открытия; в песочнице любая окраска продаётся за монеты."""
+        from .. import sandbox as SB
+        if SB.active(self.app.save):
+            return ("coins", SB.skin_price(sk))
+        return sk["unlock"]
+
     def cond(self, sk):
         """(выполнено, текст условия)."""
         from .. import campaign_data as C, pilot_data
         sv = self.app.save
-        kind = sk["unlock"][0]
+        kind = self.unlock(sk)[0]
         if kind == "coins":
-            return True, f"Цена: {fmt_money(sk['unlock'][1])}" if sk["unlock"][1] else "Доступна"
+            return True, f"Цена: {fmt_money(self.unlock(sk)[1])}" if self.unlock(sk)[1] else "Доступна"
         if kind == "stars":
-            _, cid, need = sk["unlock"]
+            _, cid, need = self.unlock(sk)
             have = C.chapter_stars(sv, cid)
             return have >= need, f"Звёзд в главе {cid}: {min(have, need)}/{need}"
         if kind == "ach":
-            a = pilot_data.ACH_BY_ID[sk["unlock"][1]]
+            a = pilot_data.ACH_BY_ID[self.unlock(sk)[1]]
             return a["id"] in sv.d["ach"], f"Достижение «{a['name']}»: {a['desc']}"
         return False, ""
 
@@ -501,8 +508,8 @@ class SkinsScene(Scene):
             self.msg, self.msg_t = "ОКРАСКА ВЫБРАНА", 2
             return
         ok, _ = self.cond(sk)
-        if sk["unlock"][0] == "coins":
-            if sv.spend(sk["unlock"][1]):
+        if self.unlock(sk)[0] == "coins":
+            if sv.spend(self.unlock(sk)[1]):
                 sv.give_skin(key)
                 sv.d["skin_sel"][self.pid] = sk["id"]
                 sv.write()
@@ -574,12 +581,12 @@ class SkinsScene(Scene):
                 st, col = "ВЫБРАНА", ui.GREEN
             elif owned:
                 st, col = "ЕСТЬ", ui.GREY
-            elif sk["unlock"][0] == "coins":
-                st, col = fmt_money(sk["unlock"][1]), ui.YELLOW
+            elif self.unlock(sk)[0] == "coins":
+                st, col = fmt_money(self.unlock(sk)[1]), ui.YELLOW
             elif self.cond(sk)[0]:
                 st, col = "ЗАБРАТЬ!", ui.GREEN
             else:
-                st, col = ("ЗА ЗВЁЗДЫ" if sk["unlock"][0] == "stars" else "ДОСТИЖЕНИЕ"), ui.DGREY
+                st, col = ("ЗА ЗВЁЗДЫ" if self.unlock(sk)[0] == "stars" else "ДОСТИЖЕНИЕ"), ui.DGREY
             font.FONT.draw(s, st, r.left + 42, r.top + 22, col)
             self.hit.add(r, i)
         sk = self.skins[self.sel]
@@ -606,8 +613,8 @@ class SkinsScene(Scene):
         owned = sv.skin_owned(self.pid, sk["id"])
         if owned:
             txt, st = ("ВЫБРАНА" if sv.skin_of(self.pid) == sk["id"] else "ВЫБРАТЬ"), "normal"
-        elif sk["unlock"][0] == "coins":
-            txt, st = f"КУПИТЬ {fmt_money(sk['unlock'][1])}", "active" if sv.coins >= sk["unlock"][1] else "disabled"
+        elif self.unlock(sk)[0] == "coins":
+            txt, st = f"КУПИТЬ {fmt_money(self.unlock(sk)[1])}", "active" if sv.coins >= self.unlock(sk)[1] else "disabled"
         else:
             txt, st = ("ПОЛУЧИТЬ" if ok else "НЕДОСТУПНО"), ("active" if ok else "disabled")
         r = pygame.Rect(br.left + 8, br.top + 10, br.width // 2 - 12, 24)

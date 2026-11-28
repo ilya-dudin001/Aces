@@ -34,12 +34,25 @@ _V1_MODULE_PRICES = {"incendiary": 2500, "ap": 3000, "explosive": 5500, "tailgun
                      "lucky": 6000, "supply": 7500}
 
 
+def _defaults(sandbox):
+    d = json.loads(json.dumps(DEFAULT))
+    if sandbox:
+        from .sandbox import START_COINS
+        d["coins"] = START_COINS
+        d["sandbox"] = True
+    return d
+
+
 class Save:
-    def __init__(self, path=None):
-        self.path = path or os.path.join(save_dir(), "save.json")
-        self.d = json.loads(json.dumps(DEFAULT))
+    def __init__(self, path=None, sandbox=False):
+        self.sandbox = sandbox
+        name = "sandbox.json" if sandbox else "save.json"
+        self.path = path or os.path.join(save_dir(), name)
+        self.d = _defaults(sandbox)
         self.migrated = False
         self.load()
+        if sandbox:
+            self.d["sandbox"] = True
 
     def load(self):
         try:
@@ -80,9 +93,9 @@ class Save:
             print("Не удалось сохранить:", e)
 
     def reset(self):
-        settings = dict(self.d["settings"])
-        self.d = json.loads(json.dumps(DEFAULT))
-        self.d["settings"] = settings
+        settings = self.d["settings"]
+        self.d = _defaults(self.sandbox)
+        self.d["settings"] = settings  # общий объект настроек с карьерой сохраняется
         self.write()
 
     # --- монеты ---

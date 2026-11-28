@@ -52,17 +52,21 @@ class MainMenu(Scene):
 
     def __init__(self, app, sel=0):
         super().__init__(app)
-        sv = app.save
-        self.menu = Menu([
+        items = [
             ("КАМПАНИЯ", "campaign", True, "map"),
             ("АНГАР", "hangar", True, "wingman"),
             ("МАСТЕРСКАЯ", "workshop", True, "engine"),
             ("ОСНАЩЕНИЕ", "modules", True, "gear"),
             ("ПИЛОТ", "pilot", True, "pilot"),
             ("НАСТРОЙКИ", "settings", True, "aim"),
-            ("ВЫХОД", "quit", True, "parachute"),
-        ], 40, 100, w=190, h=24, gap=6)
-        self.menu.sel = sel
+        ]
+        if app.in_sandbox:
+            items += [("СНАБЖЕНИЕ", "shop", True, "crate"), ("В КАРЬЕРУ", "career", True, "medal")]
+        else:
+            items += [("ПЕСОЧНИЦА", "sandbox", True, "supply")]
+        items.append(("ВЫХОД", "quit", True, "parachute"))
+        self.menu = Menu(items, 40, 96, w=190, h=22, gap=5)
+        self.menu.sel = min(sel, len(items) - 1)
 
     def update(self, dt, inp):
         backdrop().update(dt)
@@ -86,6 +90,15 @@ class MainMenu(Scene):
             self.app.switch(PilotScene(self.app))
         elif k == "settings":
             self.app.switch(SettingsScene(self.app))
+        elif k == "sandbox":
+            self.app.set_mode(True)
+            self.app.switch(MainMenu(self.app, 0))
+        elif k == "career":
+            self.app.set_mode(False)
+            self.app.switch(MainMenu(self.app, 6))
+        elif k == "shop":
+            from .sandbox_shop import SandboxShopScene
+            self.app.switch(SandboxShopScene(self.app))
         elif k == "quit":
             self.app.quit()
 
@@ -95,6 +108,8 @@ class MainMenu(Scene):
         top_bar(s, "ГЛАВНОЕ МЕНЮ", self.app.save)
         font.HUGE.draw(s, "АСЫ НЕБА", 40, 46, ui.YELLOW)
         font.FONT.draw(s, "1944", 42, 76, ui.WHITE)
+        if self.app.in_sandbox:
+            ui.tab(s, 78, 74, "РЕЖИМ ПЕСОЧНИЦЫ", ui.GREEN)
         self.menu.draw(s)
         # Карточка текущего самолёта
         sv = self.app.save
@@ -155,7 +170,8 @@ class SettingsScene(Scene):
             ("Автоматическая стрельба", "ВКЛ" if st.get("autofire", True) else "ВЫКЛ", "autofire"),
             ("Тряска экрана", "ВКЛ" if st.get("shake", True) else "ВЫКЛ", "shake"),
             ("Сложность", data.DIFFICULTY[st.get("difficulty", 1)]["name"], "difficulty"),
-            ("Сбросить прогресс", "ДА?" if self.confirm_reset else "", "reset"),
+            ("Сбросить песочницу" if self.app.in_sandbox else "Сбросить прогресс", "ДА?" if self.confirm_reset else "",
+             "reset"),
             ("Назад", "", "back"),
         ]
 

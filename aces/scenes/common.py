@@ -71,7 +71,9 @@ def backdrop():
 def top_bar(s, title, save, sub=None):
     ui.panel(s, (0, 0, W, 24), "dark", rivets=False)
     s.fill(ui.YELLOW, (0, 23, W, 1))
-    font.BIG.draw(s, title, 10, 5, ui.YELLOW)
+    tw = font.BIG.draw(s, title, 10, 5, ui.YELLOW)
+    if save.d.get("sandbox"):
+        ui.tab(s, 18 + tw, 6, "ПЕСОЧНИЦА", ui.GREEN)
     x = W - 10
     w = ui.coins(s, x, 9, save.coins, align="right")
     x -= w + 18
