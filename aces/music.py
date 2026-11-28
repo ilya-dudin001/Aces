@@ -115,11 +115,12 @@ class Kit:
         self.china = ((cr * np.sign(np.sin(2 * np.pi * 311 * np.arange(n) / sr)) * 0.5 + cr * 0.5)
                       * _exp_env(n, sr, 0.3) * 0.55).astype(np.float32)
         self.toms = {}
-        for name, f0 in (("t1", 210), ("t2", 160), ("t3", 115)):
-            n = int(0.35 * sr)
+        for name, f0 in (("t1", 210), ("t2", 160), ("t3", 115), ("t4", 72)):
+            n = int((0.9 if name == "t4" else 0.35) * sr)
             t = np.arange(n) / sr
             ph = np.cumsum((f0 * (1 + 0.5 * np.exp(-t / 0.04))) / sr)
-            self.toms[name] = (np.tanh(np.sin(2 * np.pi * ph) * 1.5) * _exp_env(n, sr, 0.14) * 0.8
+            tau = 0.42 if name == "t4" else 0.14  # t4 — литавра
+            self.toms[name] = (np.tanh(np.sin(2 * np.pi * ph) * 1.5) * _exp_env(n, sr, tau) * 0.8
                                ).astype(np.float32)
 
 
@@ -208,14 +209,119 @@ def parse_lead(s):
 # ---------------------------------------------------------------------------
 # Рендер трека
 # ---------------------------------------------------------------------------
+def keys_note(f, n, sr, gate):
+    """Синт-«брасс»: три расстроенные пилы + суб-пульс; яркая атака, тёплое продолжение."""
+    x = (_saw(f * 0.994, n, sr, 0.1) + _saw(f, n, sr, 0.5) + _saw(f * 1.006, n, sr, 0.8)) / 3
+    x += _pulse(f / 2, n, sr, 0.5) * 0.18
+    x = np.tanh(x * 1.4)
+    e1 = _exp_env(n, sr, 0.14)
+    y = _lp(x, 0.55) * e1 + _lp(x, 0.22) * (1 - e1)
+    return y * _adsr(n, sr, 0.008, 0.2, 0.8, 0.08, gate)
+
+
+def pad_chord(fs, n, sr, gate):
+    """Струнный/органный пэд: аккорд из расстроенных пил, медленная атака."""
+    x = np.zeros(n, np.float32)
+    for i, f in enumerate(fs):
+        x += _saw(f * 0.997, n, sr, 0.13 * i) + _saw(f * 1.003, n, sr, 0.37 * i + 0.2)
+    x /= max(1, len(fs)) * 2
+    return _lp(_lp(x, 0.2), 0.3) * _adsr(n, sr, 0.06, 0.3, 0.85, 0.25, gate)
+
+
+def choir_chord(fs, n, sr, gate):
+    """«Хор» — гласная «а-а»: гармоники с вибрато + полосовой «формант»."""
+    t = np.arange(n) / sr
+    x = np.zeros(n, np.float32)
+    rng = np.random.default_rng(len(fs) * 13 + n % 97)
+    for f in fs:
+        for det in (0.996, 1.004):
+            ff = f * det * (1 + 0.006 * np.sin(2 * np.pi * (5.0 + rng.random()) * t + rng.random() * 6))
+            ph = np.cumsum(ff / sr)
+            x += (np.sin(2 * np.pi * ph) + 0.55 * np.sin(4 * np.pi * ph) + 0.35 * np.sin(6 * np.pi * ph)
+                  + 0.2 * np.sin(8 * np.pi * ph)).astype(np.float32)
+    x /= max(1, len(fs)) * 2
+    y = _hp(_lp(x, 0.3), 0.05)
+    return y * _adsr(n, sr, 0.12, 0.4, 0.9, 0.3, gate)
+
+
+# ---------------------------------------------------------------------------
+# Аккорды, мелодии, гармония
+# ---------------------------------------------------------------------------
+def midi(name):
+    if name[1:2] == "#":
+        n, o = name[:2], int(name[2:])
+    else:
+        n, o = name[:1], int(name[1:])
+    return 69 + NOTE[n] + (o - 4) * 12
+
+
+_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+
+def note_name(m):
+    return f"{_NAMES[m % 12]}{m // 12 - 1}"
+
+
+def chord_freqs(name, octave=3, tr=0, choir=False):
+    """«Am», «F», «F#m», «A#», «Bsus»… -> частоты голосов аккорда."""
+    minor = name.endswith("m")
+    sus = name.endswith("sus")
+    root = name[:-3] if sus else (name[:-1] if minor else name)
+    r = 60 + (octave - 4) * 12 + _NAMES.index(root) + tr
+    ints = (0, 5, 7, 12) if sus else ((0, 3, 7, 12) if minor else (0, 4, 7, 12))
+    if choir:
+        ints = (7, 12, 15 if minor else 16, 19)
+    return [440.0 * 2 ** ((r + i - 69) / 12) for i in ints]
+
+
+def mel(s):
+    """Компактная запись: «E5:2 G5:4 r:2 E2!:8 Am:16» -> токены по 1/16."""
+    out = []
+    for tk in s.split():
+        if ":" in tk:
+            nm, k = tk.rsplit(":", 1)
+            k = int(k)
+        else:
+            nm, k = tk, 1
+        if nm == "r":
+            out += ["."] * k
+        else:
+            out += [nm] + ["-"] * (k - 1)
+    return " ".join(out)
+
+
+def harm(line, scale, down=2):
+    """Гармонизация терцией (вниз на 2 ступени лада) — «вторая гитара»."""
+    pcs = [_NAMES.index(n) for n in scale]
+    out = []
+    for tk in line.split():
+        if tk in ("-", "."):
+            out.append(tk)
+            continue
+        m = midi(tk)
+        pc = m % 12
+        if pc in pcs:
+            i = pcs.index(pc)
+            j = i - down
+            tgt = pcs[j % len(pcs)]
+            d = (pc - tgt) % 12
+            out.append(note_name(m - d))
+        else:
+            out.append(note_name(m - 3))
+    return " ".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Рендер трека
+# ---------------------------------------------------------------------------
 def render(song, sr, only=None):
-    """only — набор партий для отладки баланса: {"gtr", "bass", "lead", "drums"}."""
+    """only — набор партий для отладки баланса: gtr, bass, lead, keys, pad, choir, drums."""
     step = 60.0 / song["bpm"] / 4
     S = lambda k: int(round(k * step * sr))  # noqa: E731
     sections = song["sections"]
     order = song["order"]
     total_steps = sum(sections[n]["steps"] for n in order)
-    tail = int(2.0 * sr)
+    tail = int(2.5 * sr)
     N = S(total_steps) + tail
     L = np.zeros(N, np.float32)
     R = np.zeros(N, np.float32)
@@ -224,56 +330,89 @@ def render(song, sr, only=None):
     tone = song.get("tone", 0.55)
     lead_tone = song.get("lead_tone", "lead")
     dg = song.get("drum_gain", 0.8)
-    swing_off = int(0.006 * sr)  # двойная запись гитар: правая чуть позже
+    mixg = dict(gtr=1.0, bass=0.55, lead=0.3, lead2=0.2, keys=1.15, pad=1.4, choir=1.3)
+    mixg.update(song.get("mix", {}))
+    off2 = int(0.006 * sr)
+    want = (lambda k: not only or k in only)  # noqa: E731
     pos = 0
     seed = 1
-    gtr_cache = {}
+    cache = {}
+
+    def add(w, a, gl, gr):
+        if a >= N:
+            return
+        m = min(len(w), N - a)
+        L[a:a + m] += w[:m] * gl
+        R[a:a + m] += w[:m] * gr
+
     for name in order:
         sec = sections[name]
         base = S(pos)
-        # ритм-гитара + бас
+        tr = sec.get("tr", 0)
+        kf = 2 ** (tr / 12)
         attacks = set()
         if sec.get("gtr"):
             ev, _ = parse_rhythm(sec["gtr"])
             for st, ln, nm, mute in ev:
                 attacks.add(st)
-                f = freq(nm)
+                f = freq(nm) * kf
                 n = S(ln) + int(0.05 * sr)
                 gate = S(ln) - int(0.004 * sr) if mute else S(ln)
-                for ch, buf, off in (((0, L, 0), (1, R, swing_off)) if not only or "gtr" in only else ()):
-                    key = (nm, ln, mute, ch)
-                    w = gtr_cache.get(key)
-                    if w is None:
-                        w = guitar_note(f, n, sr, mute, seed + ch * 97, drive, tone, gate)
-                        gtr_cache[key] = w
-                    a = base + S(st) + off
-                    buf[a:a + len(w)] += w[:N - a] * (0.95 if ch == 0 else 0.9)
-                if only and "bass" not in only:
-                    continue
-                b = bass_note(f / 2, n, sr, mute, gate)
                 a = base + S(st)
-                L[a:a + len(b)] += b[:N - a] * 0.55
-                R[a:a + len(b)] += b[:N - a] * 0.55
+                if want("gtr"):
+                    for ch in (0, 1):
+                        key = ("g", nm, tr, ln, mute, ch)
+                        w = cache.get(key)
+                        if w is None:
+                            w = cache[key] = guitar_note(f, n, sr, mute, seed + ch * 97, drive, tone, gate)
+                        if ch == 0:
+                            add(w, a, 0.95 * mixg["gtr"], 0)
+                        else:
+                            add(w, a + off2, 0, 0.9 * mixg["gtr"])
+                if want("bass"):
+                    key = ("b", nm, tr, ln, mute)
+                    b = cache.get(key)
+                    if b is None:
+                        b = cache[key] = bass_note(f / 2, n, sr, mute, gate)
+                    add(b, a, mixg["bass"], mixg["bass"])
             seed += 1
-        # лид (центр + эхо в стороны)
-        if sec.get("lead") and (not only or "lead" in only):
-            ev, _ = parse_lead(sec["lead"])
+        # мелодические партии
+        for part, pan in (("lead", (1.0, 1.0)), ("lead2", (0.7, 1.0)), ("keys", (1.0, 0.85))):
+            line = sec.get(part)
+            if part == "lead2" and line == "auto" and sec.get("lead"):
+                line = harm(sec["lead"], song["scale"])
+            if not line or line == "auto" or not want(part if part != "lead2" else "lead"):
+                continue
+            ev, _ = parse_lead(line)
             for st, ln, nm, _m in ev:
-                f = freq(nm)
-                n = S(ln) + int(0.08 * sr)
-                w = lead_note(f, n, sr, S(ln), tone=lead_tone) * song.get("lead_vol", 0.42)
+                f = freq(nm) * kf
+                n = S(ln) + int(0.1 * sr)
+                if part == "keys":
+                    w = keys_note(f, n, sr, S(ln)) * mixg["keys"]
+                else:
+                    w = lead_note(f, n, sr, S(ln), tone=lead_tone) * mixg[part]
                 a = base + S(st)
-                L[a:a + len(w)] += w[:N - a]
-                R[a:a + len(w)] += w[:N - a]
+                add(w, a, *pan)
                 d = S(3)
-                for k, (gl, gr) in enumerate(((0.28, 0.12), (0.1, 0.22))):
-                    aa = a + d * (k + 1)
-                    if aa < N:
-                        L[aa:aa + len(w)] += w[:N - aa] * gl
-                        R[aa:aa + len(w)] += w[:N - aa] * gr
+                for k, (gl, gr) in enumerate(((0.26, 0.1), (0.08, 0.2))):
+                    add(w, a + d * (k + 1), gl * pan[0], gr * pan[1])
+        # аккордовые подложки
+        for part, fn, octv in (("pad", pad_chord, 3), ("choir", choir_chord, 4)):
+            line = sec.get(part)
+            if not line or not want(part):
+                continue
+            ev, _ = parse_rhythm(line)
+            for st, ln, nm, _m in ev:
+                nm = nm.rstrip("!")
+                key = (part, nm, tr, ln)
+                w = cache.get(key)
+                if w is None:
+                    fs = chord_freqs(nm, octv, tr, choir=(part == "choir"))
+                    w = cache[key] = fn(fs, S(ln) + int(0.3 * sr), sr, S(ln))
+                add(w, base + S(st), 0.9 * mixg[part], 1.0 * mixg[part])
         # барабаны
         dr = sec.get("drums")
-        if dr and (not only or "drums" in only):
+        if dr and want("drums"):
             bars = sec["steps"] // 16
             pats = dr if isinstance(dr, list) else [dr] * bars
             for b in range(bars):
@@ -281,271 +420,297 @@ def render(song, sr, only=None):
                 for i in range(16):
                     st = b * 16 + i
                     a = base + S(st)
-
-                    def hit(sm, gl=1.0, gr=1.0):
-                        m = min(len(sm), N - a)
-                        L[a:a + m] += sm[:m] * gl * dg
-                        R[a:a + m] += sm[:m] * gr * dg
                     k = p.get("k", "")
                     if (i < len(k) and k[i] == "x") or (k == "G" and st in attacks):
-                        hit(kit.kick, 0.9, 0.9)
-                    s = p.get("s", "")
-                    if i < len(s) and s[i] in "xX":
-                        hit(kit.snare, 0.62 if s[i] == "x" else 0.75, 0.66 if s[i] == "x" else 0.8)
+                        add(kit.kick, a, 0.9 * dg, 0.9 * dg)
+                    sn = p.get("s", "")
+                    c = sn[i] if i < len(sn) else "."
+                    if c in "xXg":
+                        gg = {"x": (0.62, 0.66), "X": (0.75, 0.8), "g": (0.2, 0.22)}[c]
+                        add(kit.snare, a, gg[0] * dg, gg[1] * dg)
                     h = p.get("h", "")
-                    if i < len(h) and h[i] == "x":
-                        hit(kit.hat, 0.35, 0.5)
-                    elif i < len(h) and h[i] == "o":
-                        hit(kit.ohat, 0.35, 0.5)
-                    c = p.get("c", "")
-                    if i < len(c) and c[i] == "x":
-                        hit(kit.crash, 0.5, 0.42)
-                    elif i < len(c) and c[i] == "y":
-                        hit(kit.china, 0.42, 0.5)
+                    c = h[i] if i < len(h) else "."
+                    if c == "x":
+                        add(kit.hat, a, 0.35 * dg, 0.5 * dg)
+                    elif c == "o":
+                        add(kit.ohat, a, 0.35 * dg, 0.5 * dg)
+                    cc = p.get("c", "")
+                    c = cc[i] if i < len(cc) else "."
+                    if c == "x":
+                        add(kit.crash, a, 0.5 * dg, 0.42 * dg)
+                    elif c == "y":
+                        add(kit.china, a, 0.42 * dg, 0.5 * dg)
                     t = p.get("t", "")
-                    if i < len(t) and t[i] in "123":
-                        tm = kit.toms["t" + t[i]]
-                        pan = {"1": (0.4, 0.7), "2": (0.55, 0.55), "3": (0.7, 0.4)}[t[i]]
-                        hit(tm, *pan)
+                    c = t[i] if i < len(t) else "."
+                    if c in "1234":
+                        pan = {"1": (0.4, 0.7), "2": (0.55, 0.55), "3": (0.7, 0.4), "4": (0.7, 0.7)}[c]
+                        add(kit.toms["t" + c], a, pan[0] * dg, pan[1] * dg)
                 if b == 0 and sec.get("crash"):
-                    a = base + S(b * 16)
-                    m = min(len(kit.crash), N - a)
-                    L[a:a + m] += kit.crash[:m] * 0.5
-                    R[a:a + m] += kit.crash[:m] * 0.5
+                    add(kit.crash, base, 0.5 * dg, 0.5 * dg)
         pos += sec["steps"]
-    # бесшовная петля: хвост в начало
     end = S(total_steps)
     L[:tail] += L[end:end + tail]
     R[:tail] += R[end:end + tail]
     L, R = L[:end], R[:end]
     out = np.stack([L, R], axis=1)
-    # bitcrush: «сэмпл-холд» до ~11 кГц и 8 бит — фирменная зернистость
+    if only:
+        return out.astype(np.float32)
     hold = song.get("crush_hold", 2)
     if hold > 1:
         out = np.repeat(out[::hold], hold, axis=0)[:len(out)]
-    if only:
-        return out.astype(np.float32)
     peak = np.percentile(np.abs(out), 99.7) + 1e-6
     out = out / peak * 0.8
-    bits = song.get("crush_bits", 8)
-    q = 2 ** (bits - 1)
+    q = 2 ** (song.get("crush_bits", 8) - 1)
     out = np.round(out * q) / q
     out = np.clip(np.tanh(out * 1.15) / math.tanh(1.15), -1, 1)
     return out.astype(np.float32)
 
 
-# ---------------------------------------------------------------------------
-# Композиции
-# ---------------------------------------------------------------------------
-def bar(*toks):
-    return " ".join(toks)
+def section(gtr=None, steps=None, **parts):
+    """Секция: длина берётся из гитары или из любой партии; проверяется согласованность."""
+    lens = {k: len(v.split()) for k, v in dict(gtr=gtr, **parts).items()
+            if isinstance(v, str) and v != "auto" and k not in ("drums",)}
+    n = steps or (lens.get("gtr") or max(lens.values()))
+    for k, v in lens.items():
+        if v != n:
+            raise ValueError(f"партия {k}: {v} шагов, секция: {n}")
+    d = parts.get("drums")
+    if isinstance(d, list) and len(d) != n // 16:
+        raise ValueError(f"барабаны: {len(d)} тактов, нужно {n // 16}")
+    out = dict(steps=n, gtr=gtr)
+    out.update(parts)
+    return out
 
 
 def rep(s, k):
     return " ".join([s] * k)
 
 
-def hold(note, steps, open_=True):
-    return " ".join([note + ("!" if open_ else "")] + ["-"] * (steps - 1))
+def chug8(*roots):
+    """Такт приглушённых восьмых на каждый корень (основа куплета)."""
+    return " ".join(mel(f"{r}:2 " * 8) for r in roots)
 
 
-def chords8(*roots):
-    """Открытые аккорды, перебор восьмыми — по одному такту на аккорд."""
-    return " ".join(rep(r + "! -", 8) for r in roots)
+def gallop(*roots):
+    """Галоп «та-тата» на каждый корень."""
+    return " ".join(mel(f"{r}:2 {r}:1 {r}:1 " * 4) for r in roots)
 
 
-DRUMS_METAL = {
-    "beat":   dict(k="x.....x.x.x.....", s="....x.......x...", h="x.x.x.x.x.x.x.x."),
+def picks8(*roots):
+    """Открытые аккорды, перебор восьмыми — такт на корень."""
+    return " ".join(mel(f"{r}!:2 " * 8) for r in roots)
+
+
+def chords(*names, steps=16):
+    return " ".join(mel(f"{c}:{steps}") for c in names)
+
+
+DRUMS = {
+    "rock":   dict(k="x.....x.x.......", s="....x.......x...", h="x.x.x.x.x.x.x.x."),
+    "rock2":  dict(k="x.....x.x.x.....", s="....x.......x...", h="x.x.x.x.x.x.x.x."),
     "drive":  dict(k="x.x...x.x.x...x.", s="....x.......x...", h="x.x.x.x.x.x.x.x."),
-    "chorus": dict(k="x.x.x.x.x.x.x.x.", s="....x.......x...", c="x.......x......."),
     "dbl":    dict(k="xxxxxxxxxxxxxxxx", s="....x.......x...", c="x...x...x...x..."),
+    "dbl8":   dict(k="x.x.x.x.x.x.x.x.", s="....x.......x...", c="x.......x......."),
     "follow": dict(k="G", s="....x.......x...", h="x.x.x.x.x.x.x.x."),
-    "half":   dict(k="G", s="........X.......", c="y.......y......."),
-    "half2":  dict(k="G", s="........X.......", h="o...o...o...o..."),
+    "half":   dict(k="G", s="........X.......", c="x.......x......."),
+    "march":  dict(k="x.......x.......", s="X.gg..g.X.gg..gg", h="x...x...x...x..."),
+    "march2": dict(k="x.......x.......", s="X.gg..g.XgggXggg", t="4.......4......."),
+    "timp":   dict(t="4.......4...4.4.", c="x..............."),
+    "roll":   dict(k="x...x...x...x...", s="ggggggggxxxxXXXX", t="4..............."),
     "fill":   dict(k="x.......x.......", s="....x.x.xxXX....", t="............3322"),
     "fill2":  dict(k="x...x...x...x...", s="XxxXxxXx........", t="........11223333"),
-    "intro":  dict(k="x...............", c="x..............."),
-    "punk":   dict(k="x.x...x.x.x...x.", s="....x.......x...", h="xxxxxxxxxxxxxxxx"),
-    "groove": dict(k="x......xx.x.....", s="....x.......x...", h="x.xox.x.x.xox.x."),
-    "soft":   dict(k="x.........x.....", s="....x.......x...", h="x.x.x.x.x.x.x.x."),
-    "ride":   dict(k="x.....x...x.....", s="....x.......x..x", h="x.x.x.x.x.x.x.x."),
+    "gallop": dict(k="x.xxx.xxx.xxx.xx", s="....x.......x...", c="x.......x......."),
+    "folk":   dict(k="x.....x...x.....", s="....x.......x...", h="x.xox.x.x.xox.x."),
 }
 
 
-def _sec(steps, gtr=None, lead=None, drums=None, crash=False):
-    """Длина секции берётся из партии гитары (steps — ожидаемое значение для подсказки)."""
-    if gtr:
-        steps = len(gtr.split())
-    if lead and len(lead.split()) != steps:
-        raise ValueError(f"лид: {len(lead.split())} шагов, гитара: {steps}")
-    if isinstance(drums, list) and len(drums) != steps // 16:
-        raise ValueError(f"барабаны: {len(drums)} тактов, нужно {steps // 16}")
-    return dict(steps=steps, gtr=gtr, lead=lead, drums=drums, crash=crash)
+def song(bpm, sections, order, scale, **kw):
+    d = dict(bpm=bpm, sections=sections, order=order, scale=scale, drums=DRUMS)
+    d.update(kw)
+    return d
 
 
-# ---- «Стальной шторм» — бой: металкор, 170 BPM, ре-минор (drop D) ----
-_vA = (bar("D2", ".", "D2", "D2", ".", "D2", "D2", ".", "D2", "D2", ".", "D2", "F2!", "-", "G2!", "-") + " " +
-       bar("D2", ".", "D2", "D2", ".", "D2", "D2", ".", "D2", "D2", ".", "D2", "A#2!", "-", "A2!", "-"))
-_vB = (bar("D2", ".", "D2", "D2", ".", "D2", "D2", ".", "D2", "D2", ".", "D2", "F2!", "-", "G2!", "-") + " " +
-       bar("D2", ".", "D2", "D2", ".", "D2", "D2", ".", "C3!", "-", "-", "-", "A#2!", "-", "A2!", "-"))
-_chA = chords8("D2", "A#1", "F2", "C2")
-_chB = chords8("D2", "A#1", "G2", "A2")
-_ldA = (bar("A4", "-", "-", "-", "A4", "-", "G4", "-", "F4", "-", "-", "-", "E4", "-", "D4", "-") + " " +
-        bar("F4", "-", "-", "-", "-", "-", "-", "-", "G4", "-", "A4", "-", "A#4", "-", "A4", "-") + " " +
-        bar("C5", "-", "-", "-", "C5", "-", "A#4", "-", "A4", "-", "-", "-", "G4", "-", "F4", "-") + " " +
-        bar("E4", "-", "-", "-", "-", "-", "-", "-", "G4", "-", "-", "-", "A4", "-", "-", "-"))
-_ldB = (bar("A4", "-", "-", "-", "A4", "-", "G4", "-", "F4", "-", "-", "-", "E4", "-", "D4", "-") + " " +
-        bar("F4", "-", "-", "-", "-", "-", "-", "-", "G4", "-", "A4", "-", "A#4", "-", "C5", "-") + " " +
-        bar("D5", "-", "-", "-", "C5", "-", "A#4", "-", "A4", "-", "-", "-", "G4", "-", "A4", "-") + " " +
-        bar("D5", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", ".", ".", ".", "."))
-_solo = (bar("D5", "F5", "A5", "D6", "C#6", "A5", "F5", "D5", "A#4", "D5", "F5", "A#5", "A5", "F5", "D5", "A#4") + " " +
-         bar("F4", "A4", "C5", "F5", "E5", "C5", "A4", "F4", "C5", "E5", "G5", "C6", "A#5", "G5", "E5", "C5") + " " +
-         bar("D5", "E5", "F5", "G5", "A5", "-", "A#5", "A5", "G5", "-", "F5", "E5", "F5", "-", "D5", "-") + " " +
-         bar("E5", "-", "C#5", "-", "A4", "-", "C#5", "E5", "A5", "-", "-", "-", "G5", "-", "E5", "-"))
-_brk = (bar("D2", ".", ".", "D2", ".", ".", "D2", ".", "D2", "D2", ".", ".", "D#2!", "-", "-", "-") + " " +
-        bar("D2", ".", ".", "D2", ".", ".", "D2", ".", "D2", "D2", ".", ".", "G#2!", "-", "C3!", "-"))
-_pre = bar(hold("A#1", 8), hold("C2", 8)) + " " + bar(hold("D2", 8), hold("A1", 8))
+# ===========================================================================
+# Композиции — оригинальные, в стиле эпического пауэр-метала.
+# Ориентиры по темпу (SongBPM): быстрые гимны ~156–176 BPM, марши ~127 BPM,
+# лёгкие рок-номера ~106 BPM. Мелодии и риффы — собственные.
+# ===========================================================================
 
-BATTLE = dict(
-    bpm=170, drive=9.5, tone=0.55, lead_vol=0.4, drums=DRUMS_METAL,
-    sections=dict(
-        intro=_sec(32, gtr=bar(hold("D2", 16)) + " " + bar(hold("A#1", 8), hold("C2", 8)),
-                   lead=bar("D5", "-", "-", "-", "-", "-", "-", "-", "E5", "-", "F5", "-", "E5", "-", "C5", "-") + " " +
-                   bar("D5", "-", "-", "-", "-", "-", "-", "-", ".", ".", ".", ".", ".", ".", ".", "."),
-                   drums=["intro", "fill"], crash=True),
-        verse=_sec(64, gtr=_vA + " " + _vB, drums=["follow", "follow", "follow", "fill2"], crash=True),
-        pre=_sec(32, gtr=_pre, drums=["drive", "fill"]),
-        chorus=_sec(64, gtr=_chA + " " + _chB, lead=_ldA + " " + _ldB,
-                    drums=["chorus", "chorus", "chorus", "fill", "chorus", "chorus", "dbl", "fill2"], crash=True),
-        brk=_sec(64, gtr=rep(_brk, 2), drums=["half", "half2", "half", "fill2"], crash=True),
-        solo=_sec(64, gtr=_chA + " " + _chB, lead=_solo + " " + _solo.replace("C#6", "D6"),
+# ---- «Огненный рубеж» — бой, 172 BPM, ми-минор; финальный припев на тон выше ----
+_E_hook = mel("E5:2 F#5:2 G5:4 F#5:2 E5:2 D5:2 B4:2 "
+              "C5:2 D5:2 E5:4 D5:2 B4:2 G4:2 A4:2 "
+              "E5:2 F#5:2 G5:4 A5:2 G5:2 F#5:2 D5:2 "
+              "E5:12 D5:2 F#5:2")
+_E_verse_g = (mel("E2:2 E2:2 E2:2 E2:2 E2:2 E2:2 G2!:2 A2!:2") + " " +
+              mel("C2:2 C2:2 C2:2 C2:2 C2:2 C2:2 D2!:4") + " " +
+              mel("E2:2 E2:2 E2:2 E2:2 E2:2 E2:2 G2!:2 A2!:2") + " " +
+              mel("A2!:8 B2!:8"))
+_E_verse_k = mel("r:8 B4:2 C5:2 B4:2 G4:2 A4:12 r:4 r:8 B4:2 C5:2 D5:2 E5:2 D5:8 D#5:8")
+_E_ch_prog = ("Em", "C", "G", "D", "Em", "C", "G", "B")
+_E_ch_mel = mel("B4:4 E5:4 G5:4 F#5:2 E5:2 "
+                "E5:6 D5:2 C5:4 B4:4 "
+                "D5:4 G5:4 B5:4 A5:2 G5:2 "
+                "A5:8 F#5:4 D5:4 "
+                "B4:4 E5:4 G5:4 A5:2 B5:2 "
+                "C6:6 B5:2 A5:4 G5:4 "
+                "B5:4 A5:4 G5:4 F#5:4 "
+                "F#5:8 D#5:8")
+_E_solo = mel("A4:1 C5:1 E5:1 A5:1 G5:1 E5:1 C5:1 A4:1 C5:1 E5:1 A5:1 C6:1 B5:1 A5:1 E5:1 C5:1 "
+              "F4:1 A4:1 C5:1 F5:1 E5:1 C5:1 A4:1 F4:1 A4:1 C5:1 F5:1 A5:1 G5:1 F5:1 C5:1 A4:1 "
+              "E5:1 G5:1 C6:1 G5:1 E5:1 C5:1 G4:1 C5:1 E5:2 G5:2 C6:4 "
+              "B5:2 A5:2 G5:2 D5:2 G5:4 B5:4 "
+              "A5:4 G5:2 E5:2 C6:4 B5:2 A5:2 "
+              "A5:4 G5:2 F5:2 C6:4 A5:2 F5:2 "
+              "G5:2 E5:2 C5:2 E5:2 G5:2 C6:2 E6:4 "
+              "D#6:8 F#5:4 B5:4")
+SCALE_E = ["E", "F#", "G", "A", "B", "C", "D"]
+BATTLE = song(172, dict(
+    intro=section(picks8("E2", "C2", "G2", "D2"), keys=_E_hook, pad=chords("Em", "C", "G", "D"),
+                  drums=["timp", "march2", "roll", "fill"]),
+    verse=section(_E_verse_g + " " + _E_verse_g, keys=_E_verse_k + " " + _E_verse_k,
+                  drums=["follow", "follow", "follow", "fill", "follow", "follow", "follow", "fill2"], crash=True),
+    pre=section(picks8("C2", "D2", "A2", "B2"), pad=chords("C", "D", "Am", "B"),
+                drums=["march", "march", "march2", "roll"]),
+    chorus=section(picks8(*[c.rstrip("m")[0] + "2" if c != "B" else "B1" for c in _E_ch_prog]),
+                   lead=_E_ch_mel, keys=_E_ch_mel, choir=chords(*_E_ch_prog),
+                   drums=["dbl", "dbl", "dbl", "fill", "dbl", "dbl", "dbl", "fill2"], crash=True),
+    hook=section(chug8("E2", "C2", "G2", "D2"), keys=_E_hook, pad=chords("Em", "C", "G", "D"),
+                 drums=["dbl8", "dbl8", "dbl8", "fill"], crash=True),
+    solo=section(picks8("A2", "F2", "C2", "G2", "A2", "F2", "C2", "B1"), lead=_E_solo, lead2="auto",
+                 pad=chords("Am", "F", "C", "G", "Am", "F", "C", "B"),
+                 drums=["dbl8", "dbl8", "dbl8", "fill", "dbl", "dbl", "dbl", "fill2"], crash=True),
+    final=section(picks8(*[c.rstrip("m")[0] + "2" if c != "B" else "B1" for c in _E_ch_prog]),
+                  lead=_E_ch_mel, lead2="auto", keys=_E_ch_mel, choir=chords(*_E_ch_prog),
+                  drums=["dbl", "dbl", "dbl", "fill", "dbl", "dbl", "dbl", "fill2"], crash=True, tr=2),
+    outro=section(picks8("F#2", "D2", "A2", "E2"), keys=_E_hook, pad=chords("F#m", "D", "A", "E"),
+                  drums=["dbl8", "dbl8", "march2", "roll"], crash=True),
+), ["intro", "verse", "pre", "chorus", "hook", "solo", "final", "outro"], SCALE_E, drive=8.5, tone=0.56)
+# outro уже звучит в новой тональности (на тон выше) — сыгран аккордами F#m D A E,
+# keys там транспонируем отдельно:
+BATTLE["sections"]["outro"]["tr"] = 2
+BATTLE["sections"]["outro"]["gtr"] = picks8("E2", "C2", "G2", "D2")
+BATTLE["sections"]["outro"]["pad"] = chords("Em", "C", "G", "D")
+
+# ---- «Стальная лавина» — бой, 156 BPM, ре-минор; тяжёлый марш-галоп ----
+_D_riff = (mel("D2:2 D2:2 D2:2 D2:2 F2!:4 D2:2 D2:2") + " " + mel("D2:2 D2:2 D2:2 D2:2 G2!:4 F2!:4") + " " +
+           mel("D2:2 D2:2 D2:2 D2:2 F2!:4 D2:2 D2:2") + " " + mel("A#1!:8 C2!:8"))
+_D_hook = mel("A4:4 D5:4 F5:4 E5:2 D5:2 C5:4 A4:4 F4:4 G4:4 "
+              "A4:4 D5:4 F5:4 G5:2 F5:2 E5:8 C5:8")
+_D_prog = ("Dm", "A#", "F", "C", "Dm", "A#", "C", "A")
+_D_ch = mel("D5:6 E5:2 F5:4 A5:4 "
+            "A#5:6 A5:2 F5:4 D5:4 "
+            "C5:6 D5:2 F5:4 A5:4 "
+            "G5:8 E5:4 C5:4 "
+            "D5:6 E5:2 F5:4 A5:4 "
+            "A#5:6 C6:2 D6:4 A#5:4 "
+            "C6:6 A#5:2 A5:4 G5:4 "
+            "A5:8 C#5:8")
+_D_brk = (mel("D2:3 D2:3 D2:2 r:4 D#2!:4") + " " + mel("D2:3 D2:3 D2:2 D2:2 D2:2 G#1!:4")) + " "
+_D_brk = _D_brk + _D_brk.strip()
+SCALE_D = ["D", "E", "F", "G", "A", "A#", "C"]
+BATTLE_B = song(156, dict(
+    intro=section(chug8("D2", "A#1", "F2", "C2"), keys=_D_hook, pad=chords("Dm", "A#", "F", "C"),
+                  drums=["march", "march", "march2", "fill"], crash=True),
+    verse=section(gallop("D2", "D2", "A#1", "C2") + " " + _D_riff,
+                  keys=mel("r:16 r:8 A4:4 C5:4 D5:16 r:16 r:64"),
+                  drums=["gallop", "gallop", "gallop", "fill", "follow", "follow", "follow", "fill2"], crash=True),
+    chorus=section(picks8("D2", "A#1", "F2", "C2", "D2", "A#1", "C2", "A1"), lead=_D_ch, keys=_D_ch,
+                   choir=chords(*_D_prog),
+                   drums=["dbl8", "dbl8", "dbl8", "fill", "dbl", "dbl", "dbl", "fill2"], crash=True),
+    brk=section(_D_brk, pad=chords("Dm", "Dm", "Dm", "G#"), drums=["half", "half", "half", "roll"], crash=True),
+    hook=section(chug8("D2", "A#1", "F2", "C2"), keys=_D_hook, lead=_D_hook, lead2="auto",
+                 drums=["dbl8", "dbl8", "dbl8", "fill2"], crash=True),
+    final=section(picks8("D2", "A#1", "F2", "C2", "D2", "A#1", "C2", "A1"), lead=_D_ch, lead2="auto", keys=_D_ch,
+                  choir=chords(*_D_prog), tr=1,
                   drums=["dbl", "dbl", "dbl", "fill", "dbl", "dbl", "dbl", "fill2"], crash=True),
-    ),
-    order=["intro", "verse", "pre", "chorus", "verse", "brk", "solo", "chorus"],
-)
+), ["intro", "verse", "chorus", "brk", "hook", "final"], SCALE_D, drive=9.0, tone=0.55)
 
-# ---- «Форсаж» — бой (вариант): скейт-панк / хард-рок, 184 BPM, ля-минор ----
-_fv = (rep("A2! - A2! - A2! - A2! -", 1) + " " + rep("A2 A2 A2 A2", 1) + " " + "G2! - G2! - " +
-       rep("F2! - F2! - F2! - F2! -", 1) + " " + "G2 G2 G2 G2 E2! - E2! -")
-_fch = chords8("A2", "F2", "C3", "G2")
-_fld = (bar("E5", "-", "-", "-", "E5", "-", "D5", "-", "C5", "-", "-", "-", "D5", "-", "E5", "-") + " " +
-        bar("F5", "-", "-", "-", "E5", "-", "D5", "-", "C5", "-", "A4", "-", "-", "-", "-", "-") + " " +
-        bar("G4", "-", "-", "-", "C5", "-", "-", "-", "E5", "-", "-", "-", "G5", "-", "F5", "-") + " " +
-        bar("E5", "-", "-", "-", "-", "-", "D5", "-", "B4", "-", "-", "-", "-", "-", "-", "-"))
-_fld2 = _fld.rsplit(" ", 16)[0] + " " + bar("E5", "-", "-", "-", "-", "-", "G5", "-", "A5", "-", "-", "-", "-", "-",
-                                             "-", "-")
-_friff = (bar("A2", "A2", "C3!", "-", "A2", "A2", "D3!", "-", "A2", "A2", "D#3!", "-", "D3!", "-", "C3!", "-") + " " +
-          bar("A2", "A2", "C3!", "-", "A2", "A2", "D3!", "-", "G2!", "-", "-", "-", "E2!", "-", "-", "-"))
-BATTLE_B = dict(
-    bpm=184, drive=8.0, tone=0.58, lead_vol=0.42, drums=DRUMS_METAL,
-    sections=dict(
-        riff=_sec(32, gtr=_friff, drums=["punk", "fill"], crash=True),
-        verse=_sec(64, gtr=rep(_fv, 2), drums=["punk", "punk", "punk", "fill2"], crash=True),
-        chorus=_sec(64, gtr=rep(_fch, 2), lead=_fld + " " + _fld2,
-                    drums=["chorus", "chorus", "chorus", "fill", "chorus", "chorus", "dbl", "fill2"], crash=True),
-        bridge=_sec(64, gtr=chords8("F2", "G2", "E2", "A2") + " " + chords8("F2", "G2", "G#2", "A2"),
-                    lead=bar("C5", "-", "B4", "C5", "D5", "-", "C5", "D5", "E5", "-", "-", "-", "D5", "-", "C5", "-") + " " +
-                    bar("D5", "-", "C5", "D5", "E5", "-", "D5", "E5", "F5", "-", "-", "-", "E5", "-", "D5", "-") + " " +
-                    bar("B4", "-", "-", "-", "G#4", "-", "B4", "-", "E5", "-", "-", "-", "-", "-", "-", "-") + " " +
-                    bar("A4", "C5", "E5", "A5", "-", "-", "-", "-", ".", ".", ".", ".", ".", ".", ".", ".") + " " +
-                    bar("A5", "G5", "F5", "E5", "F5", "E5", "D5", "C5", "D5", "C5", "B4", "A4", "B4", "C5", "D5", "-") + " " +
-                    bar("G5", "F5", "E5", "D5", "E5", "D5", "C5", "B4", "C5", "B4", "A4", "G4", "A4", "B4", "C5", "-") + " " +
-                    bar("B4", "-", "C5", "-", "D5", "-", "E5", "-", "F5", "-", "G5", "-", "G#5", "-", "B5", "-") + " " +
-                    bar("A5", "-", "-", "-", "-", "-", "-", "-", "E5", "-", "-", "-", "-", "-", "-", "-"),
-                    drums=["groove", "groove", "groove", "fill", "drive", "drive", "dbl", "fill2"], crash=True),
-    ),
-    order=["riff", "verse", "chorus", "riff", "verse", "bridge", "chorus"],
-)
-
-# ---- «Цитадель» — босс: тяжёлый металкор, 150 BPM, до-минор (гармонический), строй C ----
-_bR1 = bar("C2", ".", "C2", "C2", "C#2!", "-", "C2", ".", "C2", "C2", "G2!", "-", "F#2!", "-", "C2", ".")
-_bR2 = bar("C2", ".", "C2", "C2", "C#2!", "-", "C2", ".", "C2", "C2", "D#2!", "-", "D2!", "-", "C#2!", "-")
-_bCh = chords8("C2", "G#1", "A#1", "G1")
-_bLd = (bar("G4", "-", "G#4", "-", "B4", "-", "C5", "-", "-", "-", "D#5", "-", "D5", "-", "C5", "-") + " " +
-        bar("G#4", "-", "-", "-", "-", "-", "G4", "-", "F4", "-", "G4", "-", "G#4", "-", "-", "-") + " " +
-        bar("A#4", "-", "-", "-", "C5", "-", "D5", "-", "D#5", "-", "-", "-", "F5", "-", "D#5", "-") + " " +
-        bar("D5", "-", "-", "-", "-", "-", "B4", "-", "G4", "-", "-", "-", "-", "-", "-", "-"))
-_bLd2 = _bLd.rsplit(" ", 16)[0] + " " + bar("D5", "-", "-", "-", "B4", "-", "D5", "-", "G5", "-", "-", "-", "-", "-",
-                                             "-", "-")
-_bBrk = (bar("C2", ".", ".", ".", "C2", ".", ".", ".", "C2", ".", "C2", ".", "C#2!", "-", "-", "-") + " " +
-         bar("C2", ".", ".", ".", "C2", ".", ".", ".", "C2", "C2", "C2", "C2", "G1!", "-", "F#1!", "-"))
-_bSolo = (bar("C5", "D#5", "G5", "C6", "B5", "G5", "D#5", "C5", "G#4", "C5", "D#5", "G#5", "G5", "D#5", "C5", "G#4") + " " +
-          bar("A#4", "D5", "F5", "A#5", "G#5", "F5", "D5", "A#4", "G4", "B4", "D5", "G5", "F5", "D5", "B4", "G4") + " " +
-          bar("C5", "-", "B4", "C5", "D5", "-", "D#5", "-", "F5", "-", "G5", "-", "G#5", "-", "G5", "-") + " " +
-          bar("B5", "-", "-", "-", "G5", "-", "D5", "-", "B4", "-", "-", "-", ".", ".", ".", "."))
-BOSS = dict(
-    bpm=150, drive=11.0, tone=0.5, lead_vol=0.4, drums=DRUMS_METAL, crush_bits=8,
-    sections=dict(
-        intro=_sec(32, gtr=bar(hold("C2", 8), hold("C#2", 8)) + " " + bar(hold("C2", 8), hold("G1", 4), hold("F#1", 4)),
-                   drums=["intro", "fill2"], crash=True),
-        riff=_sec(64, gtr=rep(_bR1 + " " + _bR2, 2), drums=["follow", "follow", "follow", "fill"], crash=True),
-        chorus=_sec(64, gtr=rep(_bCh, 2), lead=_bLd + " " + _bLd2,
-                    drums=["dbl", "dbl", "dbl", "fill", "dbl", "dbl", "dbl", "fill2"], crash=True),
-        brk=_sec(64, gtr=rep(_bBrk, 2), drums=["half", "half", "half2", "fill2"], crash=True),
-        solo=_sec(64, gtr=rep(_bCh, 2), lead=_bSolo + " " + _bSolo,
+# ---- «Последний рубеж» — босс, 138 BPM, до-минор (гармонический), орган + хор ----
+_C_organ = mel("C5:4 D#5:4 G5:4 F5:2 D#5:2 D5:4 B4:4 G4:8 "
+               "G#4:4 C5:4 D#5:4 F5:2 G5:2 G5:8 F5:4 D5:4")
+_C_riff = (mel("C2:2 C2:1 C2:1 C2:2 C2:1 C2:1 D#2!:4 D2!:4") + " " +
+           mel("C2:2 C2:1 C2:1 C2:2 C2:1 C2:1 G#1!:4 G1!:4"))
+_C_prog = ("Cm", "G#", "D#", "A#", "Cm", "G#", "Fm", "G")
+_C_ch = mel("G5:8 D#5:4 C5:4 "
+            "G#5:8 G5:4 F5:4 "
+            "G5:6 F5:2 D#5:4 D5:4 "
+            "D5:8 A#4:8 "
+            "G5:8 D#5:4 C5:4 "
+            "C6:8 A#5:4 G#5:4 "
+            "G#5:6 G5:2 F5:4 D#5:4 "
+            "D5:8 B4:8")
+SCALE_C = ["C", "D", "D#", "F", "G", "G#", "B"]
+BOSS = song(138, dict(
+    intro=section(steps=64, pad=chords("Cm", "G#", "Fm", "G"), keys=_C_organ,
+                  drums=["timp", "timp", "march2", "roll"]),
+    riff=section(rep(_C_riff, 4), keys=mel("r:64") + " " + _C_organ,
+                 drums=["gallop", "gallop", "gallop", "fill", "gallop", "gallop", "gallop", "fill2"], crash=True),
+    chorus=section(picks8("C2", "G#1", "D#2", "A#1", "C2", "G#1", "F2", "G1"), lead=_C_ch, keys=_C_ch,
+                   choir=chords(*_C_prog), pad=chords(*_C_prog),
+                   drums=["dbl", "dbl", "dbl", "fill", "dbl", "dbl", "dbl", "fill2"], crash=True),
+    brk=section(rep(mel("C2:3 C2:3 C2:2 r:2 C2:2 C#2!:4"), 4), choir=chords("Cm", "Cm", "C#", "G"),
+                drums=["half", "half", "half", "roll"], crash=True),
+    solo=section(picks8("G#1", "A#1", "G1", "C2", "G#1", "A#1", "G1", "G1"),
+                 lead=mel("C5:1 D#5:1 G5:1 C6:1 G5:1 D#5:1 C5:1 G4:1 G#4:1 C5:1 D#5:1 G#5:1 D#5:1 C5:1 G#4:1 D#4:1 "
+                          "D5:1 F5:1 A#5:1 D6:1 A#5:1 F5:1 D5:1 A#4:1 B4:1 D5:1 F5:1 G5:1 F5:1 D5:1 B4:1 G4:1 "
+                          "D#5:4 D5:2 C5:2 B4:4 C5:2 D5:2 "
+                          "G5:8 D5:4 B4:4 "
+                          "G#5:4 G5:2 F5:2 D#5:4 F5:2 G5:2 "
+                          "A#5:4 G#5:2 G5:2 F5:4 D#5:2 F5:2 "
+                          "G5:6 G#5:2 G5:4 F5:4 "
+                          "B5:8 D6:8"), lead2="auto", pad=chords("G#", "A#", "G", "Cm", "G#", "A#", "G", "G"),
+                 drums=["dbl", "dbl", "dbl", "fill", "dbl", "dbl", "dbl", "fill2"], crash=True),
+    final=section(picks8("C2", "G#1", "D#2", "A#1", "C2", "G#1", "F2", "G1"), lead=_C_ch, lead2="auto",
+                  keys=_C_ch, choir=chords(*_C_prog), pad=chords(*_C_prog), tr=1,
                   drums=["dbl", "dbl", "dbl", "fill", "dbl", "dbl", "dbl", "fill2"], crash=True),
-    ),
-    order=["intro", "riff", "chorus", "riff", "brk", "solo", "chorus"],
-)
+), ["intro", "riff", "chorus", "brk", "solo", "final"], SCALE_C, drive=10.0, tone=0.52,
+    mix=dict(choir=1.5, pad=1.3))
 
-# ---- «Позывной» — меню: мелодичный рок-гимн, 126 BPM, ми-минор ----
-_mv = (bar("E2", "E2", "E2", "E2", "E2", "E2", "G2!", "-", "E2", "E2", "E2", "E2", "A2!", "-", "G2!", "-") + " " +
-       bar("C2", "C2", "C2", "C2", "C2", "C2", "D2!", "-", "D2", "D2", "D2", "D2", "B1!", "-", "-", "-"))
-_mch = chords8("E2", "C2", "G2", "D2")
-_mld = (bar("B4", "-", "-", "-", "E5", "-", "-", "-", "D5", "-", "B4", "-", "A4", "-", "G4", "-") + " " +
-        bar("E5", "-", "-", "-", "-", "-", "G5", "-", "F#5", "-", "E5", "-", "D5", "-", "-", "-") + " " +
-        bar("D5", "-", "-", "-", "B4", "-", "D5", "-", "G5", "-", "-", "-", "F#5", "-", "E5", "-") + " " +
-        bar("F#5", "-", "-", "-", "-", "-", "-", "-", "A5", "-", "-", "-", "F#5", "-", "-", "-"))
-_mld2 = _mld.rsplit(" ", 16)[0] + " " + bar("F#5", "-", "-", "-", "G5", "-", "F#5", "-", "E5", "-", "-", "-", "-", "-",
-                                             "-", "-")
-_mvl = (bar(".", ".", ".", ".", "E4", "-", "G4", "-", "B4", "-", "-", "-", "A4", "-", "G4", "-") + " " +
-        bar("C5", "-", "-", "-", "B4", "-", "A4", "-", "B4", "-", "-", "-", "-", "-", "-", "-") + " " +
-        bar(".", ".", ".", ".", "E4", "-", "G4", "-", "B4", "-", "-", "-", "D5", "-", "E5", "-") + " " +
-        bar("D5", "-", "-", "-", "B4", "-", "A4", "-", "F#4", "-", "-", "-", "-", "-", "-", "-"))
-MENU = dict(
-    bpm=126, drive=7.5, tone=0.56, lead_vol=0.44, drums=DRUMS_METAL,
-    sections=dict(
-        intro=_sec(32, gtr=chords8("E2", "C2"), lead=bar("B4", "-", "-", "-", "-", "-", "-", "-", "G4", "-", "-", "-",
-                                                         "A4", "-", "-", "-") + " " +
-                   bar("E4", "-", "-", "-", "-", "-", "-", "-", ".", ".", ".", ".", ".", ".", ".", "."),
-                   drums=["soft", "fill"], crash=True),
-        verse=_sec(64, gtr=rep(_mv, 2), lead=_mvl, drums=["beat", "beat", "beat", "fill"], crash=True),
-        chorus=_sec(64, gtr=rep(_mch, 2), lead=_mld + " " + _mld2,
-                    drums=["chorus", "chorus", "chorus", "fill", "chorus", "chorus", "chorus", "fill2"], crash=True),
-    ),
-    order=["intro", "verse", "chorus", "verse", "chorus"],
-)
+# ---- «Позывной» — меню, 127 BPM, соль-мажор; гимн-марш ----
+_G_prog = ("G", "D", "Em", "C", "G", "D", "C", "D")
+_G_theme = mel("D5:4 G5:4 G5:2 A5:2 B5:4 "
+               "A5:6 G5:2 F#5:4 D5:4 "
+               "E5:4 G5:4 B5:4 A5:2 G5:2 "
+               "E5:8 C5:4 E5:4 "
+               "D5:4 G5:4 G5:2 A5:2 B5:4 "
+               "A5:6 B5:2 C6:4 A5:4 "
+               "G5:4 E5:4 C5:4 E5:4 "
+               "D5:8 F#5:8")
+_G_verse = mel("B4:4 D5:4 G5:8 F#5:8 D5:8 E5:4 G5:4 B5:4 A5:4 G5:16")
+MENU = song(127, dict(
+    intro=section(steps=64, pad=chords("G", "Em", "C", "D"), keys=mel("D5:16 B4:16 C5:8 E5:8 D5:8 F#5:8"),
+                  drums=["march", "march", "march", "roll"]),
+    verse=section(chug8("G2", "D2", "E2", "C2", "G2", "D2", "C2", "D2"), keys=_G_verse + " " + mel("r:64"),
+                  pad=chords(*_G_prog), drums=["rock", "rock", "rock", "fill", "rock", "rock", "rock2", "fill2"],
+                  crash=True),
+    chorus=section(picks8("G2", "D2", "E2", "C2", "G2", "D2", "C2", "D2"), lead=_G_theme, keys=_G_theme,
+                   choir=chords(*_G_prog),
+                   drums=["drive", "drive", "drive", "fill", "dbl8", "dbl8", "dbl8", "fill2"], crash=True),
+    final=section(picks8("G2", "D2", "E2", "C2", "G2", "D2", "C2", "D2"), lead=_G_theme, lead2="auto",
+                  keys=_G_theme, choir=chords(*_G_prog), tr=2,
+                  drums=["dbl8", "dbl8", "dbl8", "fill", "dbl", "dbl", "dbl", "roll"], crash=True),
+), ["intro", "verse", "chorus", "final"], ["G", "A", "B", "C", "D", "E", "F#"], drive=8.0, tone=0.58)
 
-# ---- «Ангар» — спокойный рок-грув, 104 BPM, ля-минор (почти чистый звук) ----
-_harp = lambda r: rep(r + "! - " + r + " " + r, 4)  # noqa: E731
-HANGAR = dict(
-    bpm=104, drive=3.2, tone=0.5, lead_vol=0.38, lead_tone="clean", drums=DRUMS_METAL, crush_bits=8,
-    sections=dict(
-        a=_sec(64, gtr=" ".join(_harp(r) for r in ("A2", "F2", "C3", "G2")) + " " +
-               " ".join(_harp(r) for r in ("A2", "F2", "D2", "E2")),
-               lead=bar("E5", "-", "-", "-", "C5", "-", "-", "-", "D5", "-", "E5", "-", "-", "-", ".", ".") + " " +
-               bar("F5", "-", "-", "-", "E5", "-", "C5", "-", "A4", "-", "-", "-", ".", ".", ".", ".") + " " +
-               bar("G4", "-", "-", "-", "C5", "-", "-", "-", "E5", "-", "-", "-", "D5", "-", "C5", "-") + " " +
-               bar("B4", "-", "-", "-", "-", "-", "-", "-", "D5", "-", "-", "-", ".", ".", ".", ".") + " " +
-               bar("E5", "-", "-", "-", "A5", "-", "-", "-", "G5", "-", "E5", "-", "-", "-", ".", ".") + " " +
-               bar("F5", "-", "-", "-", "E5", "-", "D5", "-", "C5", "-", "-", "-", ".", ".", ".", ".") + " " +
-               bar("D5", "-", "-", "-", "F5", "-", "-", "-", "A5", "-", "-", "-", "F5", "-", "D5", "-") + " " +
-               bar("E5", "-", "-", "-", "-", "-", "-", "-", "G#4", "-", "-", "-", "B4", "-", "-", "-"),
-               drums=["groove", "groove", "groove", "ride", "groove", "groove", "groove", "fill"], crash=True),
-        b=_sec(64, gtr=chords8("F2", "G2", "A2", "A2") + " " + chords8("F2", "G2", "E2", "E2"),
-               lead=bar("A4", "C5", "E5", "A5", "G5", "-", "E5", "-", "D5", "-", "C5", "-", "D5", "-", "E5", "-") + " " +
-               bar("B4", "D5", "G5", "B5", "A5", "-", "G5", "-", "F5", "-", "E5", "-", "D5", "-", "-", "-") + " " +
-               bar("C5", "-", "-", "-", "E5", "-", "-", "-", "A5", "-", "-", "-", "-", "-", "-", "-") + " " +
-               bar("G5", "-", "F5", "-", "E5", "-", "C5", "-", "A4", "-", "-", "-", "-", "-", "-", "-") + " " +
-               bar("A4", "C5", "F5", "A5", "G5", "-", "F5", "-", "E5", "-", "C5", "-", "D5", "-", "E5", "-") + " " +
-               bar("B4", "D5", "G5", "B5", "A5", "-", "G5", "-", "F5", "-", "E5", "-", "D5", "-", "-", "-") + " " +
-               bar("E5", "-", "-", "-", "G#5", "-", "-", "-", "B5", "-", "-", "-", "-", "-", "-", "-") + " " +
-               bar("G#5", "-", "-", "-", "-", "-", "-", "-", "E5", "-", "-", "-", "-", "-", "-", "-"),
-               drums=["drive", "drive", "drive", "fill", "drive", "drive", "drive", "fill2"], crash=True),
-    ),
-    order=["a", "b", "a"],
-)
+# ---- «Аэродром» — ангар, 106 BPM, ля-мажор; бодрый фолк-рок ----
+_A_prog = ("A", "E", "F#m", "D", "A", "E", "D", "E")
+_A_folk = mel("E5:2 C#5:2 E5:2 A5:2 G#5:2 F#5:2 E5:4 "
+              "B4:2 E5:2 G#5:2 B5:2 A5:2 G#5:2 E5:4 "
+              "C#5:2 F#5:2 A5:2 F#5:2 E5:2 C#5:2 A4:4 "
+              "D5:2 F#5:2 A5:2 F#5:2 E5:8 "
+              "E5:2 C#5:2 E5:2 A5:2 G#5:2 F#5:2 E5:4 "
+              "B4:2 E5:2 G#5:2 B5:2 A5:2 B5:2 C#6:4 "
+              "D6:2 C#6:2 B5:2 A5:2 F#5:2 A5:2 D5:4 "
+              "E5:8 G#5:8")
+HANGAR = song(106, dict(
+    a=section(chug8("A2", "E2", "F#2", "D2", "A2", "E2", "D2", "E2"), keys=_A_folk, pad=chords(*_A_prog),
+              drums=["folk", "folk", "folk", "fill", "folk", "folk", "folk", "fill2"], crash=True),
+    b=section(picks8("D2", "E2", "C#2", "F#2", "D2", "E2", "A2", "E2"),
+              lead=mel("F#5:8 E5:4 D5:4 E5:8 G#5:8 C#5:8 E5:4 F#5:4 A5:16 "
+                       "F#5:8 A5:4 B5:4 G#5:8 E5:8 A5:12 C#6:4 B5:16"), lead2="auto",
+              pad=chords("D", "E", "C#m", "F#m", "D", "E", "A", "E"),
+              drums=["rock", "rock", "rock", "fill", "rock2", "rock2", "dbl8", "fill2"], crash=True),
+), ["a", "b", "a"], ["A", "B", "C#", "D", "E", "F#", "G#"], drive=6.0, tone=0.6, mix=dict(keys=1.2))
 
 SONGS = {"battle": BATTLE, "battle_b": BATTLE_B, "boss": BOSS, "menu": MENU, "hangar": HANGAR}
-TITLES = {"battle": "Стальной шторм", "battle_b": "Форсаж", "boss": "Цитадель", "menu": "Позывной",
-          "hangar": "Ангар"}
+TITLES = {"battle": "Огненный рубеж", "battle_b": "Стальная лавина", "boss": "Последний рубеж",
+          "menu": "Позывной", "hangar": "Аэродром"}
