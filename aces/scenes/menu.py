@@ -57,7 +57,7 @@ class MainMenu(Scene):
         self.menu = Menu([
             ("КАМПАНИЯ", "campaign", True, "map"),
             ("АНГАР", "hangar", True, "wingman"),
-            ("МАСТЕРСКАЯ", "workshop", True, "engine"),
+            ("ИССЛЕДОВАНИЯ", "workshop", True, "engine"),
             ("ОСНАЩЕНИЕ", "modules", True, "gear"),
             ("ПИЛОТ", "pilot", True, "pilot"),
             ("НАСТРОЙКИ", "settings", True, "aim"),
@@ -77,8 +77,8 @@ class MainMenu(Scene):
             from .hangar import HangarScene
             self.app.switch(HangarScene(self.app))
         elif k == "workshop":
-            from .hangar import WorkshopScene
-            self.app.switch(WorkshopScene(self.app))
+            from .research import ResearchScene
+            self.app.switch(ResearchScene(self.app))
         elif k == "modules":
             from .equipment import EquipmentScene
             self.app.switch(EquipmentScene(self.app))
@@ -115,10 +115,12 @@ class MainMenu(Scene):
         pts = sv.perk_points()
         font.FONT.draw(s, f"ПИЛОТ: УР. {lvp}" + (f"  · ОЧКОВ НАВЫКОВ: {pts}" if pts else ""), r.centerx, r.top + 182,
                        ui.GREEN if pts else ui.GREY, align="center")
-        lv = sum(sv.level(p["id"], t["id"]) for t in data.TRACKS)
-        mx = sum(t["max"] for t in data.TRACKS)
-        font.FONT.draw(s, "УЛУЧШЕНИЯ", r.left + 14, r.top + 194, ui.GREY)
-        ui.bar(s, r.left + 14, r.top + 204, r.width - 28, 4, lv / mx, ui.YELLOW, segments=mx // 3)
+        from .. import research_data as R
+        mods = R.all_modules()
+        lv = sum(1 for m in mods if sv.bought(p["id"], m))
+        font.FONT.draw(s, f"МОДУЛИ {lv}/{len(mods)}", r.left + 14, r.top + 194, ui.GREY)
+        font.FONT.draw(s, f"ОПЫТ {sv.plane_xp(p['id'])}", r.right - 14, r.top + 194, ui.BLUE, align="right")
+        ui.bar(s, r.left + 14, r.top + 204, r.width - 28, 4, lv / len(mods), ui.YELLOW, segments=len(mods))
         from .. import parts_data
         eq = sv.equipment(p["id"])
         font.FONT.draw(s, f"ОСНАЩЕНИЕ {len(eq)}/9", r.left + 14, r.top + 212, ui.GREY)
@@ -129,12 +131,16 @@ class MainMenu(Scene):
                 s.blit(icon(part["icon"]), (r.left + 12 + i * 21, r.top + 224))
                 s.fill(parts_data.RARITY[part["rarity"]]["col"], (r.left + 12 + i * 21, r.top + 241, 16, 1))
 
-        if self.app.save.migrated and self.t < 10:
+        if self.app.save.migrated and self.t < 12:
             ui.panel(s, (40, H - 44, 400, 24), "red", rivets=False)
-            font.FONT.draw(s, "ОБНОВЛЕНИЕ: МОДУЛИ ЗАМЕНЕНЫ ОСНАЩЕНИЕМ, ИХ СТОИМОСТЬ ВОЗВРАЩЕНА", 240, H - 40,
-                           ui.WHITE, align="center")
-            font.FONT.draw(s, "КАМПАНИЯ ПЕРЕСТРОЕНА В ГЛАВЫ, ЗА ЗВЁЗДЫ НАЧИСЛЕН ОПЫТ ПИЛОТА", 240, H - 30,
-                           ui.WHITE, align="center")
+            if self.app.save.migrated == "v3":
+                l1 = "ОБНОВЛЕНИЕ: МАСТЕРСКАЯ ЗАМЕНЕНА ИССЛЕДОВАНИЯМИ МОДУЛЕЙ И САМОЛЁТОВ"
+                l2 = "КУПЛЕННЫЕ УРОВНИ ПЕРЕВЕДЕНЫ В МОДУЛИ, ОСТАТОК МОНЕТ ВОЗВРАЩЁН"
+            else:
+                l1 = "ОБНОВЛЕНИЕ: МОДУЛИ ЗАМЕНЕНЫ ОСНАЩЕНИЕМ, ИХ СТОИМОСТЬ ВОЗВРАЩЕНА"
+                l2 = "КАМПАНИЯ ПЕРЕСТРОЕНА В ГЛАВЫ, ЗА ЗВЁЗДЫ НАЧИСЛЕН ОПЫТ ПИЛОТА"
+            font.FONT.draw(s, l1, 240, H - 40, ui.WHITE, align="center")
+            font.FONT.draw(s, l2, 240, H - 30, ui.WHITE, align="center")
         bottom_hint(s, "ENTER - ВЫБОР   ESC - НАЗАД   МЫШЬ ПОДДЕРЖИВАЕТСЯ")
 
 

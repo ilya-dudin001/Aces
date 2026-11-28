@@ -73,7 +73,7 @@ class HangarScene(Scene):
         return data.PLANES[self.sel]
 
     def unlocked(self, p):
-        return self.app.save.missions_done() >= p["unlock"]
+        return self.app.save.plane_researched(p["id"])
 
     def action(self):
         sv = self.app.save
@@ -84,8 +84,7 @@ class HangarScene(Scene):
             audio.play("buy")
             self.say(f"{p['short']} ГОТОВ К ВЫЛЕТУ")
         elif not self.unlocked(p):
-            audio.play("deny")
-            self.say(f"НУЖНО ПРОЙТИ МИССИЙ: {p['unlock']}")
+            self.goto_tree()
         elif sv.spend(p["price"]):
             sv.d["planes"].append(p["id"])
             sv.d["selected"] = p["id"]
@@ -138,11 +137,15 @@ class HangarScene(Scene):
     def goto_work(self):
         p = self.plane()
         if self.app.save.owns(p["id"]):
-            audio.play("click")
-            self.app.switch(WorkshopScene(self.app, p["id"]))
+            self.goto(ModulesSceneRef, "СНАЧАЛА КУПИТЕ САМОЛЁТ")
         else:
-            audio.play("deny")
-            self.say("СНАЧАЛА КУПИТЕ САМОЛЁТ")
+            self.goto_tree()
+
+    def goto_tree(self):
+        from .research import ResearchScene
+        audio.play("click")
+        pid, back = self.plane()["id"], self.back_to
+        self.app.switch(ResearchScene(self.app, pid, back_to=lambda app: HangarScene(app, pid, back)))
 
     def goto(self, cls, err):
         p = self.plane()
@@ -209,7 +212,10 @@ class HangarScene(Scene):
             ov.fill((0, 0, 0, 120))
             s.blit(ov, pr.topleft)
             s.blit(icon("lock", 3), (pr.centerx - 24, pr.centery - 24))
-            font.FONT.draw(s, f"ПРОЙДИТЕ МИССИЙ: {sv.missions_done()}/{p['unlock']}", pr.centerx, pr.bottom - 18,
+            from .research import plane_state
+            st = plane_state(sv, p["id"])
+            par = data.PLANE_BY_ID[st["parent"]]["short"] if st["parent"] else "?"
+            font.FONT.draw(s, f"ИЗУЧИТЕ С {par} В ДЕРЕВЕ ИССЛЕДОВАНИЙ", pr.centerx, pr.bottom - 18,
                            ui.RED, align="center")
         font.BIG.draw(s, p["short"], pr.left + 8, pr.top + 8, ui.YELLOW)
         font.FONT.draw(s, p["nation"].upper(), pr.left + 8, pr.top + 26, ui.GREY)
@@ -260,10 +266,11 @@ class HangarScene(Scene):
             t1 = f"КУПИТЬ  {fmt_money(p['price'])}"
             st = "active" if sv.coins >= p["price"] else "disabled"
         else:
-            t1 = "ЗАКРЫТО"
-            st = "disabled"
+            t1 = "ИЗУЧИТЬ В ДЕРЕВЕ"
+            st = "normal"
         for i, (txt, key, stt, ic) in enumerate(((t1, "act", st, "coin" if not owned else "star"),
-                                                ("МАСТЕРСКАЯ", "work", "normal" if owned else "disabled", "engine"),
+                                                ("МОДУЛИ" if owned else "ДЕРЕВО ИССЛЕДОВАНИЙ", "work", "normal",
+                                                 "engine"),
                                                 ("ОСНАЩЕНИЕ", "mods", "normal" if owned else "disabled", "gear"),
                                                 ("ОКРАСКА", "skin", "normal" if owned else "disabled", "paint"),
                                                 ("НАЗАД", "back", "normal", None))):
@@ -273,181 +280,15 @@ class HangarScene(Scene):
         if self.msg_t > 0:
             ui.panel(s, (184, 206, 242, 20), "red", rivets=False)
             font.FONT.draw(s, self.msg, 305, 212, ui.WHITE, align="center")
-        bottom_hint(s, "ВВЕРХ/ВНИЗ - ВЫБОР  ENTER - КУПИТЬ/ВЫБРАТЬ  E - МАСТЕРСКАЯ  TAB - ОКРАСКА  ESC - НАЗАД")
+        bottom_hint(s, "ВВЕРХ/ВНИЗ - ВЫБОР  ENTER - КУПИТЬ/ВЫБРАТЬ  E - МОДУЛИ  TAB - ОКРАСКА  ESC - НАЗАД")
 
 
-class WorkshopScene(Scene):
-    music = "hangar"
+class ModulesSceneRef:
+    """Ленивая ссылка на экран модулей (избегаем циклического импорта)."""
 
-    def __init__(self, app, plane_id=None, back_to=None):
-        super().__init__(app)
-        sv = app.save
-        self.owned = [p["id"] for p in data.PLANES if sv.owns(p["id"])]
-        pid = plane_id or sv.d["selected"]
-        self.pi = self.owned.index(pid) if pid in self.owned else 0
-        self.sel = 0
-        self.hit = ui.Hit()
-        self.msg = ""
-        self.msg_t = 0
-        self.flash = {}
-
-    @property
-    def pid(self):
-        return self.owned[self.pi]
-
-    def buy(self):
-        sv = self.app.save
-        p = data.PLANE_BY_ID[self.pid]
-        tr = data.TRACKS[self.sel]
-        lv = sv.level(self.pid, tr["id"])
-        if lv >= tr["max"]:
-            audio.play("deny")
-            self.say("МАКСИМАЛЬНЫЙ УРОВЕНЬ")
-            return
-        cost = data.track_cost(tr, p, lv)
-        if sv.spend(cost):
-            sv.set_level(self.pid, tr["id"], lv + 1)
-            sv.write()
-            audio.play("buy")
-            self.flash[self.sel] = 0.5
-            self.say(f"{tr['name'].upper()}: УРОВЕНЬ {lv + 1}")
-        else:
-            audio.play("deny")
-            self.say("НЕДОСТАТОЧНО МОНЕТ")
-
-    def say(self, m):
-        self.msg, self.msg_t = m, 2.0
-
-    def update(self, dt, inp):
-        n = len(data.TRACKS)
-        if inp.pressed("up"):
-            self.sel = (self.sel - 1) % n
-            audio.play("move")
-        if inp.pressed("down"):
-            self.sel = (self.sel + 1) % n
-            audio.play("move")
-        if inp.pressed("tab_l") or inp.pressed("left"):
-            self.pi = (self.pi - 1) % len(self.owned)
-            audio.play("click")
-        if inp.pressed("tab_r") or inp.pressed("right"):
-            self.pi = (self.pi + 1) % len(self.owned)
-            audio.play("click")
-        self.msg_t -= dt
-        for k in list(self.flash):
-            self.flash[k] -= dt
-        k = self.hit.at(inp.mouse)
-        if k is not None and inp.mouse_moved and isinstance(k, int):
-            self.sel = k
-        if inp.click and k is not None:
-            if isinstance(k, int):
-                if self.sel == k:
-                    self.buy()
-                self.sel = k
-            elif k == "buy":
-                self.buy()
-            elif k == "prev":
-                self.pi = (self.pi - 1) % len(self.owned)
-            elif k == "next":
-                self.pi = (self.pi + 1) % len(self.owned)
-            elif k == "back":
-                self.back()
-        if inp.pressed("confirm"):
-            self.buy()
-        if inp.pressed("back"):
-            self.back()
-
-    def back(self):
-        audio.play("click")
-        from .menu import MainMenu
-        self.app.switch(MainMenu(self.app, 2))
-
-    def draw(self, s):
-        sv = self.app.save
-        p = data.PLANE_BY_ID[self.pid]
-        s.blit(hangar_bg(), (0, 0))
-        top_bar(s, "МАСТЕРСКАЯ", sv)
-        self.hit.clear()
-        # переключатель самолёта
-        hr = pygame.Rect(6, 30, 300, 26)
-        ui.panel(s, hr, "dark", rivets=False)
-        ui.button(s, (hr.left + 4, hr.top + 4, 22, 18), "<", "normal")
-        ui.button(s, (hr.right - 26, hr.top + 4, 22, 18), ">", "normal")
-        self.hit.add((hr.left + 4, hr.top + 4, 22, 18), "prev")
-        self.hit.add((hr.right - 26, hr.top + 4, 22, 18), "next")
-        font.FONT.draw(s, f"{p['short']}  ({self.pi + 1}/{len(self.owned)})", hr.centerx, hr.top + 9, ui.YELLOW,
-                       align="center")
-        # ветки улучшений
-        rowh = 34
-        for i, tr in enumerate(data.TRACKS):
-            r = pygame.Rect(6, 60 + i * rowh, 300, rowh - 3)
-            selr = i == self.sel
-            ui.panel(s, r, "sel" if selr else "olive", rivets=False)
-            if self.flash.get(i, 0) > 0:
-                ov = pygame.Surface(r.size, pygame.SRCALPHA)
-                ov.fill((255, 240, 160, int(160 * self.flash[i] / 0.5)))
-                s.blit(ov, r.topleft)
-            if selr:
-                s.fill(ui.YELLOW, (r.left, r.top, 2, r.height))
-            ui.panel(s, (r.left + 4, r.top + 3, 26, 25), "dark", rivets=False)
-            s.blit(icon(tr["icon"]), (r.left + 9, r.top + 7))
-            lv = sv.level(self.pid, tr["id"])
-            font.FONT.draw(s, tr["name"].upper(), r.left + 36, r.top + 5, ui.YELLOW if selr else ui.WHITE)
-            ui.pips(s, r.left + 36, r.top + 17, lv, tr["max"], ui.YELLOW, size=6)
-            if lv < tr["max"]:
-                cost = data.track_cost(tr, p, lv)
-                ui.coins(s, r.right - 6, r.top + 5, cost, ui.YELLOW if sv.coins >= cost else ui.RED, align="right")
-                font.FONT.draw(s, tr["levels"][lv], r.right - 6, r.top + 17, ui.GREEN, align="right")
-            else:
-                font.FONT.draw(s, "МАКС.", r.right - 6, r.top + 11, ui.GREEN, align="right")
-            self.hit.add(r, i)
-        # детали
-        tr = data.TRACKS[self.sel]
-        lv = sv.level(self.pid, tr["id"])
-        dr = pygame.Rect(312, 30, W - 318, 196)
-        ui.panel(s, dr, "dark")
-        ui.panel(s, (dr.left + 8, dr.top + 8, 44, 44), "olive", rivets=False)
-        s.blit(icon(tr["icon"], 2), (dr.left + 14, dr.top + 14))
-        font.BIG.draw(s, tr["name"].upper(), dr.left + 60, dr.top + 10, ui.YELLOW)
-        font.FONT.draw(s, f"УРОВЕНЬ {lv} / {tr['max']}", dr.left + 60, dr.top + 32, ui.WHITE)
-        ui.pips(s, dr.left + 60, dr.top + 43, lv, tr["max"], ui.YELLOW, size=7)
-        font.FONT.draw_wrapped(s, tr["desc"], dr.left + 10, dr.top + 60, dr.width - 20, ui.GREY, gap=10)
-        y = dr.top + 92
-        for i, txt in enumerate(tr["levels"]):
-            col = ui.GREEN if i < lv else (ui.YELLOW if i == lv else ui.DGREY)
-            mark = "■" if i < lv else ("►" if i == lv else "·")
-            font.FONT.draw(s, f"{i + 1}. {txt}", dr.left + 14, y, col)
-            if i < lv:
-                s.fill(ui.GREEN, (dr.left + 8, y + 2, 3, 3))
-            elif i == lv:
-                s.fill(ui.YELLOW, (dr.left + 8, y + 2, 3, 3))
-            y += 11
-        # кнопка покупки
-        br = pygame.Rect(312, 230, W - 318, 30)
-        if lv < tr["max"]:
-            cost = data.track_cost(tr, p, lv)
-            st = "active" if sv.coins >= cost else "disabled"
-            ui.button(s, br, f"УЛУЧШИТЬ  {fmt_money(cost)}", st, icon="coin")
-        else:
-            ui.button(s, br, "ВЕТКА ПОЛНОСТЬЮ УЛУЧШЕНА", "disabled")
-        self.hit.add(br, "buy")
-        # итоговые характеристики
-        lo = Loadout(sv, self.pid)
-        cr = pygame.Rect(312, 264, W - 318, H - 286)
-        ui.panel(s, cr, "dark")
-        draw_plane_big(s, self.pid, cr.left + 38, cr.centery, self.t, 2, skin=sv.skin_of(self.pid))
-        stats = [("Броня", f"{int(lo.max_hp)}"), ("Скорость", f"{int(lo.speed)}"),
-                 ("Урон", f"{lo.dmg:.1f}"), ("Темп", f"{lo.rof:.1f}/с"), ("Потоков", f"{lo.streams}"),
-                 ("Крит", f"{int(lo.crit * 100)}%"), ("Авиаудары", f"{lo.strikes}"),
-                 ("Спец.", f"ур.{lo.special_lv}")]
-        for i, (a, b) in enumerate(stats):
-            x = cr.left + 80 + (i % 2) * 120
-            y = cr.top + 10 + (i // 2) * 12
-            font.FONT.draw(s, a, x, y, ui.GREY)
-            font.FONT.draw(s, b, x + 110, y, ui.WHITE, align="right")
-        if self.msg_t > 0:
-            ui.panel(s, (6, H - 38, 300, 18), "red", rivets=False)
-            font.FONT.draw(s, self.msg, 156, H - 32, ui.WHITE, align="center")
-        bottom_hint(s, "ВВЕРХ/ВНИЗ - ВЕТКА  ENTER - УЛУЧШИТЬ  Q/E - САМОЛЁТ  ESC - НАЗАД")
+    def __new__(cls, app, pid, back_to=None):
+        from .research import ModulesScene
+        return ModulesScene(app, pid, back_to=back_to)
 
 
 class EquipmentSceneRef:

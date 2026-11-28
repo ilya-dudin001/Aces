@@ -4,14 +4,18 @@ import os
 
 from .config import save_dir
 
-VERSION = 2
+VERSION = 3
 
 DEFAULT = {
     "version": VERSION,
     "coins": 1200,
     "planes": ["hurricane"],
     "selected": "hurricane",
-    "upgrades": {},
+    "plane_xp": {},
+    "free_xp": 0,
+    "research": {},
+    "bought": {},
+    "researched_planes": ["hurricane"],
     "parts": {"w_std": 1, "f_b78": 1, "e_overhaul": 1, "a_back": 1},
     "equip": {},
     "skins": [],
@@ -49,6 +53,8 @@ class Save:
             return
         if loaded.get("version", 1) < 2:
             loaded = self._migrate_v1(loaded)
+        if loaded.get("version", 1) < 3:
+            loaded = self._migrate_v2(loaded)
         for k, v in loaded.items():
             if isinstance(v, dict) and isinstance(self.d.get(k), dict):
                 self.d[k].update(v)
@@ -57,7 +63,7 @@ class Save:
 
     def _migrate_v1(self, old):
         """v1 → v2: модули заменены оснащением (стоимость возвращается), кампания перестроена в главы."""
-        self.migrated = True
+        self.migrated = "v2"
         refund = sum(_V1_MODULE_PRICES.get(m, 0) for m in old.get("modules", []))
         new = {k: old[k] for k in ("coins", "planes", "selected", "upgrades", "settings") if k in old}
         new["coins"] = new.get("coins", 0) + refund
@@ -67,6 +73,45 @@ class Save:
         # опыт пилота за прежние успехи
         stars = sum(v.get("stars", 0) for v in old.get("missions", {}).values())
         new["pilot"] = {"xp": stars * 400, "perks": {}}
+        new["version"] = 2
+        return new
+
+    def _migrate_v2(self, old):
+        """v2 → v3: ветки улучшений заменены исследованием модулей.
+
+        Модули, чьи уровни уже были куплены, выдаются изученными и купленными;
+        остаток потраченных на ветки монет возвращается. Самолёты, открытые
+        по числу миссий, считаются изученными."""
+        from . import data, research_data as R
+        self.migrated = "v3"
+        new = dict(old)
+        ups = new.pop("upgrades", {}) or {}
+        planes = new.get("planes", ["hurricane"])
+        research, bought, refund = {}, {}, 0
+        for pid in planes:
+            if pid not in data.PLANE_BY_ID:
+                continue
+            p = data.PLANE_BY_ID[pid]
+            lv = ups.get(pid, {})
+            for tr in data.TRACKS:
+                for k in range(min(lv.get(tr["id"], 0), tr["max"])):
+                    refund += data.track_cost(tr, p, k)
+            got = []
+            for slot in R.SLOTS:
+                for step in range(1, R.steps(slot["id"])):
+                    if all(lvls[step] <= lv.get(tid, 0) for tid, lvls in slot["lv"].items()):
+                        got.append(R.mid(slot["id"], step))
+            # перекрёстные требования (усиленное крыло под тяжёлое вооружение)
+            # считаются изученными, чтобы купленное вооружение не пропало
+            extra = [r for m in got for r in R.requirements(m) if r not in got]
+            refund -= sum(R.module_price(pid, m) for m in got)
+            research[pid] = got + sorted(set(extra))
+            bought[pid] = list(got)
+        done = sum(1 for v in new.get("missions", {}).values() if v.get("stars", 0) > 0)
+        rp = [p["id"] for p in data.PLANES if p["id"] in planes or done >= p["unlock"]]
+        new["research"], new["bought"], new["researched_planes"] = research, bought, rp
+        new["coins"] = new.get("coins", 0) + max(0, refund)
+        new["plane_xp"], new["free_xp"] = {}, 0
         new["version"] = VERSION
         return new
 
@@ -101,12 +146,75 @@ class Save:
             return True
         return False
 
-    # --- улучшения ---
-    def level(self, plane_id, track_id):
-        return self.d["upgrades"].get(plane_id, {}).get(track_id, 0)
+    # --- исследования: опыт, модули, самолёты ---
+    def plane_xp(self, pid):
+        return self.d["plane_xp"].get(pid, 0)
 
-    def set_level(self, plane_id, track_id, lvl):
-        self.d["upgrades"].setdefault(plane_id, {})[track_id] = lvl
+    @property
+    def free_xp(self):
+        return self.d["free_xp"]
+
+    def add_plane_xp(self, pid, xp):
+        """Начисляет опыт самолёту и долю в свободный опыт. Возвращает свободный опыт."""
+        from .research_data import FREE_SHARE
+        self.d["plane_xp"][pid] = self.plane_xp(pid) + int(xp)
+        free = int(xp * FREE_SHARE)
+        self.d["free_xp"] += free
+        return free
+
+    def can_pay_xp(self, pid, cost, use_free=False):
+        have = self.plane_xp(pid) + (self.free_xp if use_free else 0)
+        return have >= cost
+
+    def pay_xp(self, pid, cost, use_free=False):
+        """Списывает опыт самолёта, недостаток — из свободного (если разрешено)."""
+        if not self.can_pay_xp(pid, cost, use_free):
+            return False
+        own = min(self.plane_xp(pid), cost)
+        self.d["plane_xp"][pid] = self.plane_xp(pid) - own
+        self.d["free_xp"] -= cost - own
+        return True
+
+    def researched(self, pid, module_id):
+        return module_id.endswith("0") or module_id in self.d["research"].get(pid, [])
+
+    def bought(self, pid, module_id):
+        return module_id.endswith("0") or module_id in self.d["bought"].get(pid, [])
+
+    def set_researched(self, pid, module_id):
+        lst = self.d["research"].setdefault(pid, [])
+        if module_id not in lst:
+            lst.append(module_id)
+
+    def set_bought(self, pid, module_id):
+        lst = self.d["bought"].setdefault(pid, [])
+        if module_id not in lst:
+            lst.append(module_id)
+
+    def installed(self, pid):
+        """{слот: шаг} — на самолёте стоит лучший купленный модуль каждого слота."""
+        from .research_data import SLOTS, steps, mid
+        out = {}
+        for s in SLOTS:
+            out[s["id"]] = max(k for k in range(steps(s["id"])) if self.bought(pid, mid(s["id"], k)))
+        return out
+
+    def level(self, plane_id, track_id):
+        from .research_data import track_levels
+        return track_levels(self.installed(plane_id))[track_id]
+
+    def plane_researched(self, pid):
+        return pid in self.d["researched_planes"]
+
+    def set_plane_researched(self, pid):
+        if pid not in self.d["researched_planes"]:
+            self.d["researched_planes"].append(pid)
+
+    def elite(self, pid):
+        """Все модули и все следующие самолёты изучены."""
+        from .research_data import all_modules, children
+        return (all(self.researched(pid, m) for m in all_modules())
+                and all(self.plane_researched(c) for c, _ in children(pid)))
 
     def owns(self, plane_id):
         return plane_id in self.d["planes"]

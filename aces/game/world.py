@@ -616,7 +616,7 @@ class World:
         self.result = dict(victory=victory, score=self.score, coins=int(self.coins), reward=int(reward),
                            kills=self.kills, spawned=self.spawned, ratio=ratio, stars=stars, bonus=bonus,
                            dmg_frac=dmg_frac, ground=self.ground_kills, combo=self.max_combo,
-                           mission=self.m["id"], time=self.t, crates=self.crates, stats=st)
+                           mission=self.m["id"], time=self.t, crates=self.crates, stats=st, plane=self.lo.id)
 
     # ---------- отрисовка ----------
     def draw(self, s):

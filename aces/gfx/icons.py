@@ -353,6 +353,25 @@ def ui_star(cv):
     poly(cv, pts, YEL)
 
 
+def _star(cv, col):
+    pts = []
+    for k in range(10):
+        a = k / 10 * math.pi * 2 - math.pi / 2
+        r = 7 if k % 2 == 0 else 3
+        pts.append((8 + math.cos(a) * r, 8.5 + math.sin(a) * r))
+    poly(cv, pts, col)
+
+
+def ui_xp(cv):
+    """Опыт самолёта."""
+    _star(cv, BLUE)
+
+
+def ui_fxp(cv):
+    """Свободный опыт."""
+    _star(cv, GREEN)
+
+
 def ui_star_off(cv):
     pts = []
     for k in range(10):
@@ -388,6 +407,7 @@ ICONS = {
     "radar": m_radar, "wep": m_wep, "bombbay": m_bombbay, "magnet": m_magnet, "sync": m_sync,
     "trophy": m_trophy, "press": m_press, "lucky": m_lucky, "supply": m_supply,
     "coin": ui_coin, "star": ui_star, "star_off": ui_star_off, "lock": ui_lock, "medal": ui_medal,
+    "xp": ui_xp, "fxp": ui_fxp,
 }
 
 # ---------------- Оснащение / пилот (v2) ----------------

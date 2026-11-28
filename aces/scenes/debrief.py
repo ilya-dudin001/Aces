@@ -38,8 +38,10 @@ class DebriefScene(Scene):
         for a, txt in self.sum["achievements"]:
             self.items.append(("medal", "Достижение: " + a["name"], ui.YELLOW, txt))
         for kind, name, ref in self.sum["unlocks"]:
-            self.items.append((ref if kind != "САМОЛЁТ" else "wingman", f"Открыт{'' if kind == 'САМОЛЁТ' else 'а'}: "
-                               + name, ui.GREEN, kind.lower()))
+            if kind == "МОЖНО ИЗУЧИТЬ":
+                self.items.append((ref, name, ui.BLUE, "можно изучить"))
+            else:
+                self.items.append((ref, "Открыта: " + name, ui.GREEN, kind.lower()))
         if self.sum["chapter_done"]:
             self.items.insert(0, ("map", "Глава пройдена!", ui.YELLOW, "новая глава"))
         self.shown_coins = 0.0
@@ -62,7 +64,7 @@ class DebriefScene(Scene):
                 self.star_shown += 1
                 self.star_t = 0.45
                 audio.play("power")
-        opts = ["next", "retry", "equip"]
+        opts = ["next", "retry", "research"]
         if inp.pressed("left") or inp.pressed("up"):
             self.sel = (self.sel - 1) % 3
             audio.play("move")
@@ -90,8 +92,8 @@ class DebriefScene(Scene):
                 from .battle import LoadingScene
                 self.app.switch(LoadingScene(self.app, m))
             else:
-                from .equipment import EquipmentScene
-                self.app.switch(EquipmentScene(self.app))
+                from .research import ModulesScene
+                self.app.switch(ModulesScene(self.app, self.sum["plane"]))
         if inp.pressed("back"):
             from .menu import MainMenu
             self.app.switch(MainMenu(self.app))
@@ -133,11 +135,16 @@ class DebriefScene(Scene):
         font.FONT.draw(s, f"ОПЫТ ПИЛОТА +{int(xp * k)}", cr.left + 8, cr.top + 64, ui.BLUE)
         font.FONT.draw(s, f"УР. {lv}", cr.right - 8, cr.top + 64, ui.WHITE, align="right")
         ui.bar(s, cr.left + 8, cr.top + 76, cr.width - 16, 6, cur / need, ui.BLUE, segments=10)
+        pshort = data.PLANE_BY_ID[self.sum["plane"]]["short"]
+        s.blit(icon("xp"), (cr.left + 5, cr.top + 84))
+        font.FONT.draw(s, f"ОПЫТ {pshort} +{int(self.sum['plane_xp'] * k)}", cr.left + 22, cr.top + 89, ui.BLUE)
+        s.blit(icon("fxp"), (cr.right - 52, cr.top + 84))
+        font.FONT.draw(s, f"+{int(self.sum['free_xp'] * k)}", cr.right - 8, cr.top + 89, ui.GREEN, align="right")
         if self.sum["levels"] and k >= 1 and ui.blink(self.t, 0.6):
-            font.FONT.draw(s, f"НОВЫЙ УРОВЕНЬ! +{self.sum['levels']} ОЧК. НАВЫКОВ", cr.centerx, cr.top + 90,
+            font.FONT.draw(s, f"НОВЫЙ УРОВЕНЬ! +{self.sum['levels']} ОЧК. НАВЫКОВ", cr.centerx, cr.top + 101,
                            ui.GREEN, align="center")
         elif res.get("crates"):
-            font.FONT.draw(s, f"ЯЩИКОВ В БОЮ: {res['crates']}", cr.centerx, cr.top + 90, ui.GREY, align="center")
+            font.FONT.draw(s, f"ЯЩИКОВ В БОЮ: {res['crates']}", cr.centerx, cr.top + 101, ui.GREY, align="center")
         # трофеи и открытия
         ir = pygame.Rect(r.left + 10, r.top + 192, r.width - 20, 76)
         ui.panel(s, ir, "dark")
@@ -157,7 +164,7 @@ class DebriefScene(Scene):
         if len(self.items) > 6:
             font.FONT.draw(s, f"+ ЕЩЁ {len(self.items) - 6}", ir.right - 8, ir.top + 6, ui.GREY, align="right")
         self.hit.clear()
-        for i, n in enumerate(("К КАРТЕ", "ПОВТОРИТЬ", "ОСНАЩЕНИЕ")):
+        for i, n in enumerate(("К КАРТЕ", "ПОВТОРИТЬ", "ИССЛЕДОВАНИЯ")):
             br = pygame.Rect(r.left + 10 + i * 155, r.bottom - 30, 150, 22)
             ui.button(s, br, n, "hover" if i == self.sel else "normal")
             self.hit.add(br, i)
