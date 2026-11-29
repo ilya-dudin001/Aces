@@ -7,7 +7,8 @@ extends Node3D
 ## y уровня (wy) → −Z, высота → Y. Прокрутка — как World.scroll: level.scroll px/с.
 ## Управление: стрелки/WASD — самолёт, +/− — скорость прокрутки, R — к началу.
 ## Качество (для поиска узкого места): F1 тени, F2 размытие дальнего плана, F3 сглаживание MSAA,
-## F4 свечение, F5 масштаб 3D-рендера 100/75/50 %, F6 объекты (деревья, дома).
+## F4 свечение, F5 масштаб 3D-рендера 100/75/50 %, F6 объекты (деревья, дома),
+## F7 — пресет: низкое / среднее / высокое. «Авто» выбирает низкое на встроенной графике.
 
 const ASSETS := "res://assets/voxel/"
 const ALT := 44.0              # высота плоскости полёта над землёй
@@ -22,6 +23,15 @@ const KEEP := 128.0            # запас перед выгрузкой (чт�
 @export var distance := 290.0
 @export var fov := 40.0
 @export var plane_scale := 1.3
+@export_enum("Авто", "Низкое", "Среднее", "Высокое") var quality := 0
+
+## Замер на Intel HD 520 (1110×940): тени +6 мс, размытие +12 мс, MSAA 2× +8 мс.
+## Низкое: тени (атлас 2048) и FXAA вместо MSAA, без размытия и свечения.
+const PRESETS := [
+	{"name": "низкое", "shadows": true, "atlas": 2048, "dof": false, "msaa": false, "glow": false},
+	{"name": "среднее", "shadows": true, "atlas": 4096, "dof": false, "msaa": true, "glow": true},
+	{"name": "высокое", "shadows": true, "atlas": 4096, "dof": true, "msaa": true, "glow": true},
+]
 
 var level: Dictionary
 var scroll := 0.0
@@ -40,6 +50,7 @@ var _sun: DirectionalLight3D
 var _cam: Camera3D
 var _props_visible := true
 var _fps_avg := 0.0
+var _preset := 0
 
 
 func _ready() -> void:
@@ -76,6 +87,11 @@ func _ready() -> void:
 	cam.look_at_from_position(target + Vector3(0.0, distance * cos(pr), distance * sin(pr)), target)
 	cam.current = true
 	_player = _spawn_plane("spitfire")
+	if quality == 0:
+		var integrated := RenderingServer.get_video_adapter_type() == RenderingDevice.DEVICE_TYPE_INTEGRATED_GPU
+		_apply_preset(0 if integrated else 2)
+	else:
+		_apply_preset(quality - 1)
 	_hud = Label.new()
 	_hud.position = Vector2(12, 10)
 	_hud.add_theme_color_override("font_color", Color.WHITE)
@@ -145,15 +161,34 @@ func _process(delta: float) -> void:
 	var vp := get_viewport()
 	_hud.text = ("Миссия %s «%s» · %s\nпрокрутка %d / %d px · чанков %d (+%d в загрузке) · скорость ×%.1f\n"
 		+ "FPS %d · треугольников %d тыс. · вызовов отрисовки %d · %s\n"
-		+ "F1 тени %s · F2 размытие %s · F3 MSAA %s · F4 свечение %s · F5 рендер %d%% · F6 объекты %s") % [
+		+ "F7 качество: %s · F1 тени %s · F2 размытие %s · F3 сглаживание %s · F4 свечение %s · F5 рендер %d%% · F6 объекты %s") % [
 		mission_id, level.get("name", ""), level.get("time", ""), int(scroll), int(length), _chunks.size(),
 		_pending.size(), speed_mult, int(_fps_avg), int(tris / 1000), calls, RenderingServer.get_video_adapter_name(),
-		_on(_sun.shadow_enabled), _on((_cam.attributes as CameraAttributesPractical).dof_blur_far_enabled), _on(vp.msaa_3d != Viewport.MSAA_DISABLED),
+		PRESETS[_preset]["name"], _on(_sun.shadow_enabled),
+		_on((_cam.attributes as CameraAttributesPractical).dof_blur_far_enabled), _aa_name(vp),
 		_on(_env.environment.glow_enabled), int(vp.scaling_3d_scale * 100), _on(_props_visible)]
 
 
 func _on(v: bool) -> String:
 	return "вкл" if v else "выкл"
+
+
+func _aa_name(vp: Viewport) -> String:
+	if vp.msaa_3d != Viewport.MSAA_DISABLED:
+		return "MSAA"
+	return "FXAA" if vp.screen_space_aa == Viewport.SCREEN_SPACE_AA_FXAA else "выкл"
+
+
+func _apply_preset(i: int) -> void:
+	_preset = i
+	var p: Dictionary = PRESETS[i]
+	var vp := get_viewport()
+	_sun.shadow_enabled = p["shadows"]
+	RenderingServer.directional_shadow_atlas_set_size(p["atlas"], true)
+	(_cam.attributes as CameraAttributesPractical).dof_blur_far_enabled = p["dof"]
+	vp.msaa_3d = Viewport.MSAA_2X if p["msaa"] else Viewport.MSAA_DISABLED
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED if p["msaa"] else Viewport.SCREEN_SPACE_AA_FXAA
+	_env.environment.glow_enabled = p["glow"]
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -167,12 +202,20 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_F2:
 			var a := _cam.attributes as CameraAttributesPractical
 			a.dof_blur_far_enabled = not a.dof_blur_far_enabled
-		KEY_F3:
-			vp.msaa_3d = Viewport.MSAA_DISABLED if vp.msaa_3d != Viewport.MSAA_DISABLED else Viewport.MSAA_2X
+		KEY_F3:   # MSAA → FXAA → выкл
+			if vp.msaa_3d != Viewport.MSAA_DISABLED:
+				vp.msaa_3d = Viewport.MSAA_DISABLED
+				vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+			elif vp.screen_space_aa == Viewport.SCREEN_SPACE_AA_FXAA:
+				vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+			else:
+				vp.msaa_3d = Viewport.MSAA_2X
 		KEY_F4:
 			_env.environment.glow_enabled = not _env.environment.glow_enabled
 		KEY_F5:
 			vp.scaling_3d_scale = 0.75 if vp.scaling_3d_scale > 0.9 else (0.5 if vp.scaling_3d_scale > 0.6 else 1.0)
+		KEY_F7:
+			_apply_preset((_preset + 1) % PRESETS.size())
 		KEY_F6:
 			_props_visible = not _props_visible
 			for c in _chunks.values():
