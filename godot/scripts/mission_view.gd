@@ -6,6 +6,8 @@ extends Node3D
 ## Мир: 1 ед. = 1 px старой игры; x от центра поля (игровое поле −144…144),
 ## y уровня (wy) → −Z, высота → Y. Прокрутка — как World.scroll: level.scroll px/с.
 ## Управление: стрелки/WASD — самолёт, +/− — скорость прокрутки, R — к началу.
+## Качество (для поиска узкого места): F1 тени, F2 размытие дальнего плана, F3 сглаживание MSAA,
+## F4 свечение, F5 масштаб 3D-рендера 100/75/50 %, F6 объекты (деревья, дома).
 
 const ASSETS := "res://assets/voxel/"
 const ALT := 44.0              # высота плоскости полёта над землёй
@@ -33,6 +35,11 @@ var _player: Node3D
 var _spin: Array[Node3D] = []
 var _hud: Label
 var _ppos := Vector2.ZERO      # игрок: x и смещение вперёд от нижней позиции
+var _env: WorldEnvironment
+var _sun: DirectionalLight3D
+var _cam: Camera3D
+var _props_visible := true
+var _fps_avg := 0.0
 
 
 func _ready() -> void:
@@ -43,8 +50,9 @@ func _ready() -> void:
 		return
 	level = JSON.parse_string(FileAccess.get_file_as_string(path))
 	var tod: String = level.get("time", "day")
-	add_child(VoxelEnv.make_environment(tod))
-	VoxelEnv.add_sun(self, tod)
+	_env = VoxelEnv.make_environment(tod)
+	add_child(_env)
+	_sun = VoxelEnv.add_sun(self, tod)
 	_prop_mat = VoxelEnv.vertex_material()
 	for model in level["models"]:
 		var p := ASSETS + "props/%s.glb" % model
@@ -53,6 +61,7 @@ func _ready() -> void:
 	_rig = Node3D.new()                 # движется вместе с прокруткой: камера и игрок внутри
 	add_child(_rig)
 	var cam := Camera3D.new()
+	_cam = cam
 	cam.fov = fov
 	cam.far = 2000.0
 	var attrs := CameraAttributesPractical.new()
@@ -130,9 +139,46 @@ func _process(delta: float) -> void:
 	for n in _spin:
 		n.rotate_object_local(Vector3.FORWARD, delta * 40.0)
 	_stream()
-	_hud.text = "Миссия %s «%s» · %s\nпрокрутка %d / %d px · чанков %d (+%d в загрузке) · скорость ×%.1f · FPS %d" % [
+	_fps_avg = lerp(_fps_avg, Engine.get_frames_per_second(), 0.1)
+	var tris := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
+	var calls := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
+	var vp := get_viewport()
+	_hud.text = ("Миссия %s «%s» · %s\nпрокрутка %d / %d px · чанков %d (+%d в загрузке) · скорость ×%.1f\n"
+		+ "FPS %d · треугольников %d тыс. · вызовов отрисовки %d · %s\n"
+		+ "F1 тени %s · F2 размытие %s · F3 MSAA %s · F4 свечение %s · F5 рендер %d%% · F6 объекты %s") % [
 		mission_id, level.get("name", ""), level.get("time", ""), int(scroll), int(length), _chunks.size(),
-		_pending.size(), speed_mult, int(Engine.get_frames_per_second())]
+		_pending.size(), speed_mult, int(_fps_avg), int(tris / 1000), calls, RenderingServer.get_video_adapter_name(),
+		_on(_sun.shadow_enabled), _on((_cam.attributes as CameraAttributesPractical).dof_blur_far_enabled), _on(vp.msaa_3d != Viewport.MSAA_DISABLED),
+		_on(_env.environment.glow_enabled), int(vp.scaling_3d_scale * 100), _on(_props_visible)]
+
+
+func _on(v: bool) -> String:
+	return "вкл" if v else "выкл"
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	var k := event as InputEventKey
+	if k == null or not k.pressed or k.echo:
+		return
+	var vp := get_viewport()
+	match k.keycode:
+		KEY_F1:
+			_sun.shadow_enabled = not _sun.shadow_enabled
+		KEY_F2:
+			var a := _cam.attributes as CameraAttributesPractical
+			a.dof_blur_far_enabled = not a.dof_blur_far_enabled
+		KEY_F3:
+			vp.msaa_3d = Viewport.MSAA_DISABLED if vp.msaa_3d != Viewport.MSAA_DISABLED else Viewport.MSAA_2X
+		KEY_F4:
+			_env.environment.glow_enabled = not _env.environment.glow_enabled
+		KEY_F5:
+			vp.scaling_3d_scale = 0.75 if vp.scaling_3d_scale > 0.9 else (0.5 if vp.scaling_3d_scale > 0.6 else 1.0)
+		KEY_F6:
+			_props_visible = not _props_visible
+			for c in _chunks.values():
+				for n in c.get_children():
+					if n is MultiMeshInstance3D:
+						n.visible = _props_visible
 
 
 func _reset() -> void:
@@ -204,5 +250,6 @@ func _build_chunk(scene: PackedScene, c: Dictionary) -> Node3D:
 		mmi.multimesh = mm
 		mmi.material_override = _prop_mat
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		mmi.visible = _props_visible
 		node.add_child(mmi)
 	return node
