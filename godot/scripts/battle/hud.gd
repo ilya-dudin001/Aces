@@ -26,14 +26,14 @@ func _ready() -> void:
 
 
 ## Текст; при w <= 0 выравнивание считается от точки pos (по центру / по правому краю).
-func _text(pos: Vector2, s: String, size := 18, col := WHITE, align := HORIZONTAL_ALIGNMENT_LEFT, w := -1.0) -> void:
+func _text(pos: Vector2, s: String, fs := 18, col := WHITE, align := HORIZONTAL_ALIGNMENT_LEFT, w := -1.0) -> void:
 	if w <= 0.0 and align != HORIZONTAL_ALIGNMENT_LEFT:
-		var tw := _font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+		var tw := _font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 		pos.x -= tw if align == HORIZONTAL_ALIGNMENT_RIGHT else tw / 2.0
 		align = HORIZONTAL_ALIGNMENT_LEFT
 		w = -1.0
-	draw_string_outline(_font, pos, s, align, w, size, 4, Color(0, 0, 0, 0.85))
-	draw_string(_font, pos, s, align, w, size, col)
+	draw_string_outline(_font, pos, s, align, w, fs, 4, Color(0, 0, 0, 0.85))
+	draw_string(_font, pos, s, align, w, fs, col)
 
 
 func _panel(r: Rect2, col := OLIVE) -> void:

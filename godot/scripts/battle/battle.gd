@@ -384,7 +384,7 @@ func _step(dt: float) -> void:
 			b.dead = true
 	for b in ebullets:
 		if b.accel != 0.0:
-			var k := 1.0 + b.accel * dt
+			var k: float = 1.0 + b.accel * dt
 			b.vx *= k
 			b.vy *= k
 		b.x += b.vx * dt

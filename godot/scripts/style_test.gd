@@ -202,7 +202,7 @@ func _spawn_effects(world: Node3D) -> void:
 			for a in [-0.35, 0.0, 0.35]:
 				if rng.randf() < 0.35:
 					continue
-				var d := 12.0 + k * 15.0
+				var d: float = 12.0 + k * 15.0
 				var b := MeshInstance3D.new()
 				b.mesh = orb
 				b.material_override = _glow(Color(1.0, 0.54, 0.19), 3.5)
