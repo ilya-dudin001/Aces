@@ -13,6 +13,8 @@ config/features=PackedStringArray("4.3", "Forward Plus")
 
 window/size/viewport_width=1110
 window/size/viewport_height=940
+window/stretch/mode="canvas_items"
+window/stretch/aspect="keep"
 
 [rendering]
 

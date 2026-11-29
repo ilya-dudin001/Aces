@@ -26,11 +26,12 @@ const KEEP := 128.0            # запас перед выгрузкой (чт�
 @export_enum("Авто", "Низкое", "Среднее", "Высокое") var quality := 0
 
 ## Замер на Intel HD 520 (1110×940): тени +6 мс, размытие +12 мс, MSAA 2× +8 мс.
-## Низкое: тени (атлас 2048) и FXAA вместо MSAA, без размытия и свечения.
+## Низкое: тени (атлас 2048), FXAA вместо MSAA, без размытия и свечения, 3D в 75 % с FSR —
+## на весь экран встроенная графика упирается в число пикселей.
 const PRESETS := [
-	{"name": "низкое", "shadows": true, "atlas": 2048, "dof": false, "msaa": false, "glow": false},
-	{"name": "среднее", "shadows": true, "atlas": 4096, "dof": false, "msaa": true, "glow": true},
-	{"name": "высокое", "shadows": true, "atlas": 4096, "dof": true, "msaa": true, "glow": true},
+	{"name": "низкое", "shadows": true, "atlas": 2048, "dof": false, "msaa": false, "glow": false, "scale": 0.75},
+	{"name": "среднее", "shadows": true, "atlas": 4096, "dof": false, "msaa": true, "glow": true, "scale": 1.0},
+	{"name": "высокое", "shadows": true, "atlas": 4096, "dof": true, "msaa": true, "glow": true, "scale": 1.0},
 ]
 
 var level: Dictionary
@@ -164,13 +165,22 @@ func _process(delta: float) -> void:
 	var calls := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
 	var vp := get_viewport()
 	_hud.text = ("Миссия %s «%s» · %s\nпрокрутка %d / %d px · чанков %d (+%d в загрузке) · скорость ×%.1f\n"
-		+ "FPS %d · треугольников %d тыс. · вызовов отрисовки %d · %s\n"
+		+ "FPS %d · треугольников %d тыс. · вызовов отрисовки %d · %s · 3D %d×%d\n"
 		+ "F7 качество: %s · F1 тени %s · F2 размытие %s · F3 сглаживание %s · F4 свечение %s · F5 рендер %d%% · F6 объекты %s") % [
 		mission_id, level.get("name", ""), level.get("time", ""), int(scroll), int(length), _chunks.size(),
 		_pending.size(), speed_mult, int(_fps_avg), int(tris / 1000), calls, RenderingServer.get_video_adapter_name(),
+		int(_px().x * vp.scaling_3d_scale), int(_px().y * vp.scaling_3d_scale),
 		PRESETS[_preset]["name"], _on(_sun.shadow_enabled),
 		_on((_cam.attributes as CameraAttributesPractical).dof_blur_far_enabled), _aa_name(vp),
 		_on(_env.environment.glow_enabled), int(vp.scaling_3d_scale * 100), _on(_props_visible)]
+
+
+## Сколько реальных пикселей занимает кадр (окно растягивается с сохранением пропорций 1110×940).
+func _px() -> Vector2:
+	var base := get_viewport().get_visible_rect().size
+	var win := Vector2(DisplayServer.window_get_size())
+	var k: float = min(win.x / base.x, win.y / base.y)
+	return base * k
 
 
 func _on(v: bool) -> String:
@@ -193,6 +203,14 @@ func _apply_preset(i: int) -> void:
 	vp.msaa_3d = Viewport.MSAA_2X if p["msaa"] else Viewport.MSAA_DISABLED
 	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED if p["msaa"] else Viewport.SCREEN_SPACE_AA_FXAA
 	_env.environment.glow_enabled = p["glow"]
+	_set_scale(p["scale"])
+
+
+## Масштаб 3D-рендера; ниже 100 % — с повышением резкости FSR.
+func _set_scale(k: float) -> void:
+	var vp := get_viewport()
+	vp.scaling_3d_scale = k
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if k < 0.99 else Viewport.SCALING_3D_MODE_BILINEAR
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -217,7 +235,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_F4:
 			_env.environment.glow_enabled = not _env.environment.glow_enabled
 		KEY_F5:
-			vp.scaling_3d_scale = 0.75 if vp.scaling_3d_scale > 0.9 else (0.5 if vp.scaling_3d_scale > 0.6 else 1.0)
+			_set_scale(0.75 if vp.scaling_3d_scale > 0.9 else (0.5 if vp.scaling_3d_scale > 0.6 else 1.0))
 		KEY_F7:
 			_apply_preset((_preset + 1) % PRESETS.size())
 		KEY_F6:
