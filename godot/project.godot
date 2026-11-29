@@ -1,4 +1,4 @@
-; Асы Неба: 1944 — воксельная 3D-версия (этапы 0–1).
+; Асы Неба: 1944 — воксельная 3D-версия (этапы 0–2).
 ; Ассеты генерируются «печью»: python -m tools.voxel.bake (из корня репозитория).
 
 config_version=5
@@ -6,7 +6,7 @@ config_version=5
 [application]
 
 config/name="Aces of the Sky 1944 - Voxel"
-run/main_scene="res://scenes/mission_view.tscn"
+run/main_scene="res://scenes/battle.tscn"
 config/features=PackedStringArray("4.3", "Mobile")
 
 [display]

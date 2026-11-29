@@ -270,28 +270,21 @@ class MissionMap:
                         wy += 60
                     else:
                         wy += 1
-        # наземные цели игры
+        # наземные цели игры: в бою они двигаются и гибнут, поэтому не декорации чанка,
+        # а отдельный список (self.ground_out) — место под ними только занимаем
+        self.ground_out = []
         if self.world is not None:
-            gs = list(self.world.gspawns)
-            for wy, kind, p in gs:
-                mdl = GROUND_MODELS.get(kind)
-                if mdl is None or "x" not in p:
+            for wy, kind, p in self.world.gspawns:
+                if "x" not in p:
                     continue
                 px = float(p["x"])
-                if p.get("follow") == "road" and T.road_x is not None:
-                    yaw = curve_yaw(T.road_x, wy) + (180 if p.get("speed", 0) < 0 else 0)
-                elif p.get("follow") == "rail" and T.rail_x is not None:
-                    yaw = curve_yaw(T.rail_x, wy) + (180 if p.get("speed", 0) < 0 else 0)
-                else:
-                    yaw = -float(p.get("angle", 180))
-                name, s, extra = mdl
-                z = gz(px, wy)
-                if extra:
-                    add(extra, px, wy, z, 0.0)
-                    add(name, px, wy, z + 0.5, yaw, s)
-                else:
-                    add(name, px, wy, z, yaw, s)
-                mark(px, wy, 16 if kind in ("flak", "radar", "bunker") else 8)
+                mdl = GROUND_MODELS.get(kind, (None, 1.0, None))
+                self.ground_out.append(dict(
+                    wy=float(wy), kind=kind, x=round(px - FIELD_W / 2, 2), z=gz(px, wy),
+                    model=mdl[0], scale=mdl[1], extra=mdl[2], follow=p.get("follow"),
+                    speed=float(p.get("speed", 0)), angle=float(p.get("angle", 0)), hunt=bool(p.get("hunt"))))
+                if not p.get("speed"):
+                    mark(px, wy, 16 if kind in ("flak", "radar", "bunker") else 8)
         # дома; в центре каждой крупной деревни — церковь
         houses = [(x, wy, s) for kind, x, wy, s in T.places if kind == "house"]
         villages = []
@@ -361,14 +354,84 @@ def _prop_meshes(sc, names):
     return ids
 
 
+def ground_yaw(g, mm):
+    """Курс наземной цели в градусах (как yaw объектов): вдоль дороги/рельсов или по angle игры."""
+    T = mm.T
+    curve = T.road_x if g["follow"] == "road" else (T.rail_x if g["follow"] == "rail" else None)
+    if curve is not None:
+        k = int(min(max(g["wy"], 1), len(curve) - 2))
+        yaw = -math.degrees(math.atan2(curve[k + 1] - curve[k - 1], 2.0))
+        return yaw + (180 if g["speed"] < 0 else 0)
+    return g["angle"]
+
+
+def ground_places(mm):
+    """Наземные цели как неподвижные объекты (для сцен без боя)."""
+    out = []
+    for g in mm.ground_out:
+        if not g["model"]:
+            continue
+        if g["extra"]:
+            out.append((g["extra"], g["x"], g["wy"], g["z"], 0.0, 1.0))
+        out.append((g["model"], g["x"], g["wy"], g["z"] + (0.5 if g["extra"] else 0.0), ground_yaw(g, mm), g["scale"]))
+    return out
+
+
+def battle_data(world, mm):
+    """Всё, что нужно бою в Godot, посчитанное настоящим кодом игры (aces/game).
+
+    air_spawns — самолёты каждой волны в начальном состоянии: levelgen.spawn_formation
+    выполняется здесь, на настоящем World, поэтому формации совпадают с игрой без
+    повторения генератора случайных чисел Python в GDScript."""
+    from aces import data
+    from aces.game import levelgen as LG
+    T = mm.T
+    lo = world.lo
+    loadout = {k: v for k, v in vars(lo).items()
+               if isinstance(v, (int, float, bool, str)) and not k.startswith("_")}
+    loadout["lv"] = dict(lo.lv)
+    spawns, groups = [], {}
+    world.enemies.clear()
+    for t, eid, form, p in world.waves:
+        lst = LG.spawn_formation(world, eid, form, p)
+        groups[p["group"]] = len(lst)
+        for e in lst:
+            spawns.append(dict(t=round(t, 3), eid=eid, x=round(e.x, 2), y=round(e.y, 2), move=e.move,
+                               dir=e.dir, stop_y=round(e.stop_y, 2), phase=round(float(e.phase), 3),
+                               amp=float(e.kw.get("amp", 12 if e.move == "dive" else 60)),
+                               hold=float(e.kw.get("hold", 3.5)), spd=float(e.kw.get("spd", 1.0)),
+                               vx0=round(float(getattr(e, "vx0", 0.0)), 3), group=p["group"],
+                               hp=round(e.max_hp, 2), cd=round(e.cd, 3)))
+        world.enemies.clear()
+    world.groups.clear()
+    kinds_air = sorted({s["eid"] for s in spawns})
+    kinds_ground = sorted({g["kind"] for g in mm.ground_out})
+
+    def curve(c):
+        return None if c is None else [round(float(v) - FIELD_W / 2, 1) for v in c[:mm.length:2]]
+    m = world.m
+    return dict(
+        type=m["type"], goal=m.get("goal") or {}, duration=m["duration"], level=world.level, reward=m["reward"],
+        diff=world.diff, hp_scale=world.hp_scale, coin_scale=world.coin_scale,
+        bullet_speed=world.bullet_speed, fire_mult=world.fire_mult(),
+        loadout=loadout, plane=lo.id,
+        air=[dict(data.AIR[k], id=k) for k in kinds_air],
+        ground=[dict(data.GROUND[k], id=k) for k in kinds_ground],
+        air_spawns=spawns, groups={str(k): v for k, v in groups.items()},
+        road_x=curve(T.road_x), rail_x=curve(T.rail_x), curve_step=2,
+    )
+
+
 def bake_mission(mid, out_dir, log=print):
     """Миссия целиком: чанки местности + level.json.
 
     level.json:
       mission, theme, time, weather, length (px), field_w, pad, voxel, scroll (px/с), chunk_px,
       chunks: [{file, y0, y1, props: [[модель, x, y, z, yaw, масштаб], ...]}],
-      ground: [[wy, вид, x, параметры]] — наземные цели игры (World.gspawns),
-      air: [[время, вид, формация]] — волны (World.waves).
+      ground: [{wy, kind, x, z, model, scale, extra, follow, speed, angle, hunt}] — наземные цели
+              игры (World.gspawns); модели не входят в чанки, бой создаёт их сам,
+      air: [[время, вид, формация]] — волны (World.waves),
+      battle: данные боя — см. battle_data.
     Модели объектов — props/<модель>.glb (общие для всех миссий).
     """
     import time
@@ -397,15 +460,14 @@ def bake_mission(mid, out_dir, log=print):
                for p in places if y0 <= p[2] < y1]
         chunks.append(dict(file=fn, y0=y0, y1=y1, props=own))
     t3 = time.time()
-    ground = [[wy, kind, round(float(p.get("x", 0)) - FIELD_W / 2, 2),
-               {k: v for k, v in p.items() if k != "x" and isinstance(v, (int, float, str, bool))}]
-              for wy, kind, p in world.gspawns]
+    ground = [dict(g, yaw=round(ground_yaw(g, mm), 1)) for g in mm.ground_out]
     air = [[round(t, 2), eid, form] for t, eid, form, _ in world.waves]
     level = dict(mission=mid, name=m["name"], theme=m["theme"], time=m.get("time", "day"),
                  weather=m.get("weather", "clear"), length=mm.length, field_w=FIELD_W, pad=PAD, voxel=TV,
                  scroll=levelgen.SCROLL, chunk_px=CHUNK_PX, duration=m["duration"],
                  chunks=chunks, ground=ground, air=air,
-                 models=sorted({p[0] for p in places}))
+                 models=sorted({p[0] for p in places} | {g[k] for g in ground for k in ("model", "extra") if g[k]}),
+                 battle=battle_data(world, mm))
     with open(os.path.join(out_dir, "level.json"), "w", encoding="utf-8") as f:
         json.dump(level, f, ensure_ascii=False, separators=(",", ":"))
     log(f"миссия {mid}: {len(chunks)} чанков, {total / 1e6:.1f} МБ, объектов {len(places)}, "
@@ -428,7 +490,7 @@ def bake_normandy_test(path, mid="1-3", y_center=None):
     root = sc.add_node("NormandyTest")
     sc.add_node("Terrain", sc.add_mesh("Terrain", mesher.build_all(g, core)), parent=root,
                 translation=(0.0, 0.0, -(j0 * TV - y_center)))
-    own = [p for p in places if j0 * TV <= p[2] < j1 * TV]
+    own = [p for p in places + ground_places(mm) if j0 * TV <= p[2] < j1 * TV]
     ids = _prop_meshes(sc, sorted({p[0] for p in own}))
     for name, x, y, z, yaw, s in own:
         sc.add_node(name, ids[name], translation=(x, z, -(y - y_center)), rotation=gltf.yaw_quat(yaw),

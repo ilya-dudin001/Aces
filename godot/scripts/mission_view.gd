@@ -24,6 +24,9 @@ const KEEP := 128.0            # запас перед выгрузкой (чт�
 @export var fov := 40.0
 @export var plane_scale := 1.3
 @export_enum("Авто", "Низкое", "Среднее", "Высокое") var quality := 0
+## Показывать наземные цели неподвижными моделями (в бою ими управляет battle.gd).
+var static_ground := true
+var player_plane := "spitfire"
 
 ## Замер на Intel HD 520 (1110×940): тени +6 мс, размытие +12 мс, MSAA 2× +8 мс.
 ## Низкое: тени (атлас 2048), FXAA вместо MSAA, без размытия и свечения, 3D в 75 % с FSR —
@@ -97,7 +100,7 @@ func _ready() -> void:
 	var pr := deg_to_rad(pitch_deg)
 	cam.look_at_from_position(target + Vector3(0.0, distance * cos(pr), distance * sin(pr)), target)
 	cam.current = true
-	_player = _spawn_plane("spitfire")
+	_player = _spawn_plane(player_plane)
 	if quality == 0:
 		var integrated := RenderingServer.get_video_adapter_type() == RenderingDevice.DEVICE_TYPE_INTEGRATED_GPU
 		_apply_preset(0 if integrated else 2)
@@ -113,12 +116,12 @@ func _ready() -> void:
 	ui.add_child(_hud)
 
 
-func _spawn_plane(id: String) -> Node3D:
+func _spawn_plane(id: String, parent: Node = null) -> Node3D:
 	var p := ASSETS + "planes/%s.glb" % id
 	if not ResourceLoader.exists(p):
 		return null
 	var plane := (load(p) as PackedScene).instantiate() as Node3D
-	_rig.add_child(plane)
+	(parent if parent else _rig).add_child(plane)
 	VoxelEnv.prepare(plane)
 	plane.scale = Vector3.ONE * plane_scale
 	for n in plane.find_children("Prop*", "", true, false):
@@ -163,9 +166,22 @@ func _process(delta: float) -> void:
 	if _player:
 		_player.position = Vector3(_ppos.x, ALT + 6.0, 66.0 - _ppos.y)
 		_player.rotation = Vector3(0, 0, lerp(_player.rotation.z, -v.x * 0.45, min(1.0, delta * 6.0)))
-	for n in _spin:
-		n.rotate_object_local(Vector3.FORWARD, delta * 40.0)
+	_spin_props(delta)
 	_stream()
+	_update_debug_hud()
+
+
+func _spin_props(delta: float) -> void:
+	var alive: Array[Node3D] = []
+	for n in _spin:
+		if is_instance_valid(n):
+			n.rotate_object_local(Vector3.FORWARD, delta * 40.0)
+			alive.append(n)
+	_spin = alive
+
+
+func _update_debug_hud() -> void:
+	var length: float = level["length"]
 	_fps_avg = lerp(_fps_avg, Engine.get_frames_per_second(), 0.1)
 	var tris := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
 	var calls := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
@@ -300,7 +316,15 @@ func _build_chunk(scene: PackedScene, c: Dictionary) -> Node3D:
 	node.add_child(terrain)
 	VoxelEnv.prepare(terrain, false)
 	var by := {}
-	for p in c["props"]:
+	var items: Array = c["props"].duplicate()
+	if static_ground:
+		for g in level.get("ground", []):
+			var wy: float = g["wy"]
+			if g["model"] and wy >= float(c["y0"]) and wy < float(c["y1"]):
+				if g["extra"]:
+					items.append([g["extra"], g["x"], wy, g["z"], 0.0, 1.0])
+				items.append([g["model"], g["x"], wy, float(g["z"]) + (0.5 if g["extra"] else 0.0), g["yaw"], g["scale"]])
+	for p in items:
 		var model: String = p[0]
 		if not by.has(model):
 			by[model] = []

@@ -85,7 +85,13 @@ async function loadChunk(c) {
   g.traverse(m => { if (m.isMesh) m.castShadow = false; });
   scene.add(g);
   const by = {};
-  for (const p of c.props) (by[p[0]] ||= []).push(p);
+  const items = c.props.slice();
+  for (const g of level.ground || []) {           // наземные цели — неподвижно, как в mission_view
+    if (!g.model || g.wy < c.y0 || g.wy >= c.y1) continue;
+    if (g.extra) items.push([g.extra, g.x, g.wy, g.z, 0, 1]);
+    items.push([g.model, g.x, g.wy, g.z + (g.extra ? 0.5 : 0), g.yaw, g.scale]);
+  }
+  for (const p of items) (by[p[0]] ||= []).push(p);
   for (const [name, list] of Object.entries(by)) {
     const pm = await proto(name);
     const im = new THREE.InstancedMesh(pm.geometry, pm.material, list.length);

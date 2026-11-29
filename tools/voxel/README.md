@@ -41,8 +41,9 @@ python -m tools.voxel.bake --mission=1-3,4-1        # миссии целико�
 | `mission`, `name`, `theme`, `time`, `weather`, `duration` | из `campaign_data` |
 | `length`, `field_w`, `pad`, `voxel`, `scroll`, `chunk_px` | геометрия уровня, px; скорость прокрутки, px/с |
 | `chunks` | `[{file, y0, y1, props: [[модель, x, y, z, yaw°, масштаб], …]}]` |
-| `ground` | `[[wy, вид, x, параметры]]` — `World.gspawns` (x от центра поля) |
+| `ground` | `[{wy, kind, x, z, yaw, model, scale, extra, follow, speed, angle, hunt}]` — `World.gspawns`; модели не входят в чанки: в бою техника движется и гибнет |
 | `air` | `[[время, вид, формация]]` — `World.waves` |
+| `battle` | данные боя (`terrain3d.battle_data`): снаряжение (`Loadout`), враги (`data.AIR/GROUND`), сложность, все самолёты волн в начальном состоянии (`levelgen.spawn_formation` на настоящем `World`), звенья, кривые дороги и рельсов, награда |
 | `models` | модели из `props/`, которые нужны миссии |
 
 Координаты: x от центра поля, y — вперёд (wy игры), z — вверх. В Godot это `Vector3(x, z, −y)`.

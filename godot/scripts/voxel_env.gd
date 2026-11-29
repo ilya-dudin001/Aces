@@ -77,8 +77,11 @@ static func vertex_material(kind := "voxel") -> StandardMaterial3D:
 
 
 ## Цвет вокселей хранится в вершинах — включаем его во всех мешах, импортированных из glb.
+static var _cache := {}
+
+
 static func prepare(root: Node, cast_shadows := true) -> void:
-	var cache := {}
+	var cache := _cache
 	for n in root.find_children("*", "MeshInstance3D", true, false):
 		var mi := n as MeshInstance3D
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadows \
