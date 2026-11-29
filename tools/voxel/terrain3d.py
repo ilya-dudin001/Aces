@@ -315,12 +315,12 @@ class MissionMap:
                 yaw = curve_yaw(T.road_x, wy) + (90 if s % 3 == 0 else 0) if T.road_x is not None else 0.0
                 add(name, x, wy, gz(x, wy), yaw)
                 mark(x, wy, rad)
-        # деревья: лес и живые изгороди — дрожащая сетка с шагом 4 px
+        # деревья: лес и живые изгороди — дрожащая сетка с шагом 5 px
         hedge_px = self._hedges()
         nrng = np.random.default_rng(self.seed + 3)
-        ys, xs = np.mgrid[2:self.length - 2:4, -PAD + 2:FIELD_W + PAD - 2:4].astype(np.float32)
-        xs += nrng.uniform(-1.6, 1.6, xs.shape)
-        ys += nrng.uniform(-1.6, 1.6, ys.shape)
+        ys, xs = np.mgrid[2:self.length - 2:5, -PAD + 2:FIELD_W + PAD - 2:5].astype(np.float32)
+        xs += nrng.uniform(-2.0, 2.0, xs.shape)
+        ys += nrng.uniform(-2.0, 2.0, ys.shape)
         roll = nrng.random(xs.shape)
         pick = nrng.integers(0, 1 << 30, xs.shape)
         for k in np.ndindex(xs.shape):
@@ -330,13 +330,13 @@ class MissionMap:
                 continue
             rr, pk = roll[k], int(pick[k])
             if self.forest[i, j]:
-                if rr < 0.34:
+                if rr < 0.42:
                     name = f"tree_dark_{pk % 4}" if pk % 5 < 3 else f"tree_{pk % 6}"
-                    add(name, px, wy, gz(px, wy), (pk % 360) * 1.0, 0.6 + (pk % 26) / 100)
+                    add(name, px, wy, gz(px, wy), (pk % 360) * 1.0, 0.9 + (pk % 21) / 100)
             elif hedge_px[min(int(wy), self.length - 1), min(int(px) + PAD, FIELD_W + 2 * PAD - 1)] \
-                    and not self.wheat[i, j] and rr < 0.45:
+                    and not self.wheat[i, j] and rr < 0.5:
                 name = f"tree_{pk % 6}" if pk % 5 < 3 else f"bush_{pk % 3}"
-                add(name, px, wy, gz(px, wy), (pk % 360) * 1.0, 0.5 + (pk % 26) / 100)
+                add(name, px, wy, gz(px, wy), (pk % 360) * 1.0, 0.75 + (pk % 21) / 100)
         return out
 
     def _hedges(self):

@@ -43,29 +43,31 @@ TRUNK = (96, 70, 46)
 
 
 def tree(seed, size=1.0, dark=False):
-    """Лиственное дерево: ствол и 2–3 яруса неровной кубической кроны."""
+    """Лиственное дерево: ствол и 1–2 яруса кубической кроны.
+
+    Строится сразу в размере сцены (воксель 1 ед.), оттенки идут слоями по высоте —
+    так грани сливаются и дерево стоит ~200–400 треугольников (их в кадре тысячи)."""
     rnd = random.Random(seed)
     pal = LEAF_DARK if dark else LEAF
-    r = (4.4 + rnd.random() * 2.0) * size
-    h = 3 + int(rnd.random() * 3 * size)
+    r = (2.8 + rnd.random() * 1.1) * size
+    h = 2 + int(rnd.random() * 2 * size)
     n = int(2 * r + 4)
-    nz = int(h + 2.6 * r + 3)
+    nz = int(h + 2.4 * r + 3)
     g = _grid(n, n, nz, PROP)
     c = n / 2
-    g.box(int(c) - 1 + (n % 2 == 0), int(c) - 1 + (n % 2 == 0), 0, int(c) + 1, int(c) + 1, h + 2, TRUNK)
-    tiers = 2 if rnd.random() < 0.5 else 3
+    g.box(int(c), int(c), 0, int(c) + 1, int(c) + 1, h + 2, TRUNK)
+    tiers = 1 if rnd.random() < 0.35 else 2
     for t in range(tiers):
-        tr = r * (1.0 - 0.22 * t)
-        cz = h + tr * 0.8 + t * r * 0.75
-        ox, oy = rnd.uniform(-0.8, 0.8), rnd.uniform(-0.8, 0.8)
+        tr = r * (1.0 - 0.3 * t)
+        cz = h + tr * 0.85 + t * r * 0.8
+        ox, oy = rnd.uniform(-0.6, 0.6), rnd.uniform(-0.6, 0.6)
 
-        def col(i, j, k, d, t=t, cz=cz, tr=tr):
-            if d > 0.72 and vnoise(i * 0.9 + seed, j * 0.9 + k * 0.7, seed) < 0.38:
-                return None          # рваный край кроны
-            up = (k + 0.5 - (cz - tr * 0.7)) / (tr * 1.6)
-            lvl = int(max(0, min(3, up * 3.2 + (vnoise(i * 0.7, j * 0.7 + k, seed + 3) - 0.5) * 1.4)))
-            return pal[lvl]
-        _ellipsoid(g, c + ox, c + oy, cz, tr, tr, tr * 0.82, col)
+        def col(i, j, k, d, cz=cz, tr=tr):
+            if d > 0.86 and vnoise(i * 0.9 + seed, j * 0.9 + k * 0.7, seed) < 0.3:
+                return None          # чуть неровный край кроны
+            up = (k + 0.5 - (cz - tr * 0.8)) / (tr * 1.6)
+            return pal[int(max(0, min(3, up * 3.4)))]
+        _ellipsoid(g, c + ox, c + oy, cz, tr, tr, tr * 0.8, col)
     return g.trim_base()
 
 

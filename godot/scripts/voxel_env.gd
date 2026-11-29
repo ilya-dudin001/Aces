@@ -49,8 +49,9 @@ static func add_sun(parent: Node, time_of_day: String) -> DirectionalLight3D:
 	sun.light_energy = p["energy"]
 	sun.shadow_enabled = true
 	sun.shadow_blur = 1.5
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = 700.0
+	# один каскад и дальность по кадру: каждый каскад заново рисует всю геометрию теней
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	sun.directional_shadow_max_distance = 480.0
 	parent.add_child(sun)
 	sun.look_at_from_position(p["dir"], Vector3.ZERO)
 	return sun

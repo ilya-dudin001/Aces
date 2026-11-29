@@ -18,7 +18,7 @@ const Q = new URLSearchParams(location.search);
 const MID = Q.get('m') || '1-3', OVER = Q.get('overview') === '1';
 const W = +(Q.get('w') || 1110), H = +(Q.get('h') || 940);
 const PITCH = +(Q.get('pitch') || 38), DIST = +(Q.get('dist') || 290), FOV = +(Q.get('fov') || 40);
-const ALT = 44, AHEAD = 520, BEHIND = 160;   // как в mission_view.gd
+const ALT = 44, AHEAD = 360, BEHIND = 128;   // как в mission_view.gd
 const base = `assets/missions/${MID}/`;
 const level = await (await fetch(base + 'level.json')).json();
 const SCROLL_Y = +(Q.get('y') || level.length * 0.4);
