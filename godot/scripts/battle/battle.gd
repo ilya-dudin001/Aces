@@ -183,6 +183,14 @@ var _parts: Array = []         # падающие части сбитых сам
 var _craters: Array = []       # [узел, wy]
 var _hmap: Dictionary
 
+# сложность и масштаб миссии (World.__init__): считаются из сохранения
+var hp_scale := 1.0
+var coin_scale := 1.0
+var e_bullet_speed := 1.0
+var fire_mult := 1.0
+var heavy_cd := 1.5
+var _end_t := -1.0
+
 var _pb_mm: MultiMesh
 var _eb_mm: MultiMesh
 var _coin_mm: MultiMesh
@@ -191,12 +199,25 @@ var _box_mm: MultiMesh
 
 func _ready() -> void:
 	static_ground = false
+	if Game.ok:
+		mission_id = Game.mission
 	super()
 	if level.is_empty():
 		return
 	B = level["battle"]
-	lo = B["loadout"]
-	diff = B["diff"]
+	# самолёт, улучшения, детали и навыки — из сохранения (Game.loadout = aces/game/loadout.py)
+	if Game.ok and Game.owns(Game.selected()):
+		lo = Game.loadout(Game.selected())
+	else:
+		lo = B["loadout"]
+	var mods: Dictionary = Game.world_mods(Game.mission_by_id[mission_id], lo) if Game.ok \
+		else {"diff": B["diff"], "hp_scale": B["hp_scale"], "coin_scale": B["coin_scale"],
+			"bullet_speed": B["bullet_speed"], "fire_mult": B["fire_mult"]}
+	diff = mods["diff"]
+	hp_scale = mods["hp_scale"]
+	coin_scale = mods["coin_scale"]
+	e_bullet_speed = mods["bullet_speed"]
+	fire_mult = mods["fire_mult"]
 	rng.seed = 1944
 	for a in B["air"]:
 		_air_d[a["id"]] = a
@@ -214,7 +235,7 @@ func _ready() -> void:
 	if _player:
 		_player.queue_free()
 	_spin.clear()
-	player_plane = B["plane"]
+	player_plane = lo["id"] if lo.has("id") else B["plane"]
 	_player = _spawn_plane(player_plane, self)
 	hp = lo["max_hp"]
 	power = min(int(lo["power_start"]), int(lo["power_max"]))
@@ -327,6 +348,14 @@ func _process(delta: float) -> void:
 	var dt: float = 0.0 if paused else min(delta, 0.05)
 	if dt > 0.0:
 		_step(dt)
+	if _end_t > 0.0:
+		_end_t -= delta
+		if _end_t <= 0.0:
+			get_tree().change_scene_to_file("res://scenes/debrief.tscn")
+			return
+	if paused and Input.is_key_pressed(KEY_Q):
+		get_tree().change_scene_to_file("res://scenes/campaign.tscn")
+		return
 	_rig.position = Vector3(0.0, 0.0, -scroll)
 	field.begin_frame()
 	_spin_props(delta if not paused else 0.0)
@@ -477,6 +506,10 @@ func _update_player(dt: float) -> void:
 	special_cd -= dt
 	if special_cd <= 0.0:
 		_fire_special()
+	if lo.get("heavy") != null:
+		heavy_cd -= dt
+		if heavy_cd <= 0.0:
+			_fire_heavy()
 	if Input.is_action_just_pressed("strike"):
 		_air_strike()
 	if invuln > 0.0:
@@ -568,6 +601,48 @@ func _fire_special() -> void:
 		_later(0.55, _ground_blast.bind(bx, by - 22.0 + scroll_v * 0.27, 22.0 + lv * 2.0, dmg))
 
 
+## Тяжёлое вооружение из оснащения (Player.fire_heavy): ракеты, бомбы, пушка 37 мм,
+## кассеты, напалм, хвостовой стрелок. Ракеты летят прямо (без подводки).
+func _fire_heavy() -> void:
+	var pw: float = lo["heavy_pow"]
+	var dm: float = lo["dmg"]
+	match str(lo["heavy"]):
+		"rockets", "hvar":
+			var hv: bool = lo["heavy"] == "hvar"
+			heavy_cd = 2.4 if hv else 2.6
+			for side in [-1.0, 1.0]:
+				_bullet(px + side * 8.0, py - 4.0, UP + side * 0.04, "cannon", dm * (7.0 if hv else 3.5) * pw, 330)
+		"tailgun":
+			heavy_cd = 0.32 / pw
+			var best = null
+			var bd := 160.0 * 160.0
+			for e in enemies:
+				if e.dead or e.y < py - 30:
+					continue
+				var d: float = (e.x - px) * (e.x - px) + (e.y - py) * (e.y - py)
+				if d < bd:
+					bd = d
+					best = e
+			if best != null:
+				_bullet(px, py + 8.0, atan2(best.y - py, best.x - px) + rng.randf_range(-0.05, 0.05), "mg", dm * 0.7 * pw, 360)
+		"bombs":
+			heavy_cd = 2.2
+			_later(0.55, _ground_blast.bind(px, py - 26.0, 24.0, dm * 7.0 * pw * float(lo["bomb_mult"])))
+		"cannon37":
+			heavy_cd = 1.6
+			var b := _bullet(px, py - 16.0, UP, "cannon", dm * 6.0 * pw, 340)
+			b.pierce = 3
+		"cluster":
+			heavy_cd = 3.0
+			for i in 8:
+				var a: float = i / 8.0 * TAU
+				_later(0.45 + i * 0.03, _ground_blast.bind(px + cos(a) * 14.0, py - 30.0 + sin(a) * 10.0, 12.0,
+					dm * 3.0 * pw * float(lo["bomb_mult"])))
+		"napalm":
+			heavy_cd = 3.5
+			_later(0.55, _ground_blast.bind(px, py - 26.0, 30.0, dm * 4.0 * pw * 3.0))
+
+
 func _hit_player(dmg: float) -> bool:
 	if invuln > 0.0 or not alive or intro or roll_t > 0.0:
 		return false
@@ -624,7 +699,7 @@ func _spawn_air(s: Dictionary) -> void:
 	e.x0 = e.x
 	e.y0 = e.y
 	e.move = s["move"]
-	e.hp = s["hp"]
+	e.hp = float(e.d["hp"]) * float(diff["hp"]) * hp_scale
 	e.max_hp = e.hp
 	e.r = e.d["r"]
 	e.speed = float(e.d["speed"]) * float(s["spd"])
@@ -693,7 +768,7 @@ func _update_air(e: Air, dt: float) -> void:
 	e.cd -= dt
 	if e.cd <= 0.0:
 		var cd: Array = e.d["cd"]
-		e.cd = rng.randf_range(cd[0], cd[1]) / float(B["fire_mult"])
+		e.cd = rng.randf_range(cd[0], cd[1]) / fire_mult
 		if e.y > 8 and e.y < FH * 0.72 and e.x > 4 and e.x < FW - 4 and e.d["fire"] != null:
 			_fire(e.x, e.y + e.r * 0.6, e.d["fire"])
 	if e.flash > 0.0:
@@ -731,7 +806,7 @@ func _spawn_ground() -> void:
 		g.yaw = s["yaw"]
 		g.speed = s["speed"]
 		g.follow = s["follow"] if s["follow"] != null else ""
-		g.hp = float(g.d["hp"]) * float(diff["hp"]) * float(B["hp_scale"])
+		g.hp = float(g.d["hp"]) * float(diff["hp"]) * hp_scale
 		g.max_hp = g.hp
 		g.r = g.d["r"]
 		var cd: Array = g.d["cd"]
@@ -792,7 +867,7 @@ func _update_ground(g: Gnd, dt: float) -> void:
 		g.cd -= dt
 		if g.cd <= 0.0:
 			var cd: Array = g.d["cd"]
-			g.cd = rng.randf_range(cd[0], cd[1]) / float(B["fire_mult"])
+			g.cd = rng.randf_range(cd[0], cd[1]) / fire_mult
 			if g.d["fire"] != null and g.fy > 6 and g.fy < FH * 0.8 and alive:
 				_fire(g.fx, g.fy, g.d["fire"])
 				fx.flash(Vector3(g.x, g.z + 8.0, -g.wy), 1.2)
@@ -819,7 +894,7 @@ func _eshoot(x: float, y: float, ang: float, spd: float, kind := "e_small", dmg 
 	if not alive:
 		return
 	var b := Shot.new()
-	var s := spd * float(B["bullet_speed"])
+	var s := spd * e_bullet_speed
 	b.x = x
 	b.y = y
 	b.vx = cos(ang) * s
@@ -996,7 +1071,7 @@ func _on_kill(e) -> void:
 			_popup("ЦЕЛЬ %d/%d" % [hunt_killed, hunt_need], ex, ey - 24, Color(1.0, 0.86, 0.35), true)
 	if mult > 1:
 		_popup(str(sc), ex, ey - 12, Color(1.0, 0.82, 0.35))
-	var val: float = float(e.d["coins"]) * float(diff["coins"]) * float(B["coin_scale"])
+	var val: float = float(e.d["coins"]) * float(diff["coins"]) * coin_scale
 	var n_gold: int = min(8, int(val / 10.0))
 	var rest := val - n_gold * 10
 	for i in n_gold:
@@ -1215,6 +1290,11 @@ func _success() -> bool:
 	return hunt_killed >= hunt_need if hunt_kind != "" else true
 
 
+## Доля поражённых целей (Objective.ratio) — для «Штурма».
+func _ratio() -> float:
+	return float(kills) / maxf(1.0, spawned)
+
+
 func _end_mission() -> void:
 	if state in ["clear", "dead"]:
 		return
@@ -1231,14 +1311,25 @@ func _finish(victory: bool) -> void:
 	victory = victory and _success()
 	var dmg_frac: float = dmg_total / maxf(1.0, float(lo["max_hp"]))
 	var stars := 0
+	var bonus := false
 	if victory:
-		var bonus := hunt_killed >= hunt_n if hunt_kind != "" else true
+		bonus = hunt_killed >= hunt_n if hunt_kind != "" else _ratio() >= 0.6
 		stars = 1 + int(bonus) + int(dmg_frac <= 0.5)
 	var reward := 0
 	if victory:
 		reward = int(float(B.get("reward", 2000)) * (0.6 + 0.2 * stars) * float(diff["coins"]))
+	var st := {"air": air_kills, "ground": ground_kills, "kills": kills, "best_combo": max_combo}
+	if victory and dmg_total <= 0.01:
+		st["flawless"] = 1
 	result = {"victory": victory, "stars": stars, "score": score, "kills": kills, "ground": ground_kills,
-		"combo": max_combo, "coins": int(coins), "reward": reward}
+		"combo": max_combo, "coins": int(coins), "reward": reward, "spawned": spawned,
+		"ratio": float(kills) / maxf(1.0, spawned + (1 if victory else 0)), "bonus": bonus, "dmg_frac": dmg_frac,
+		"mission": mission_id, "time": t, "crates": crates, "stats": st, "plane": player_plane}
+	# итоги начисляются сразу (как DebriefScene → progress.apply_result), экран итогов — следом
+	if Game.ok:
+		Game.last_result = result
+		Game.last_summary = Game.apply_result(result)
+		_end_t = 1.2
 
 
 # ======================================================================
@@ -1318,6 +1409,9 @@ func _update_hud() -> void:
 	if hunt_kind != "":
 		goal_text = "%s %d/%d" % [GOAL_NAMES.get(hunt_kind, "ЦЕЛИ"), hunt_killed, hunt_need]
 		goal_frac = float(hunt_killed) / maxf(1.0, hunt_need)
+	else:
+		goal_text = "ПОРАЖЕНО %d%%" % int(_ratio() * 100.0)
+		goal_frac = minf(1.0, _ratio() / 0.6)
 	hud.d = {
 		"t": t, "marks": marks, "popups": popups, "plane_name": str(player_plane).to_upper(),
 		"hp": hp, "hp_max": lo["max_hp"], "hp_frac": hp / float(lo["max_hp"]),

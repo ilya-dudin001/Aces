@@ -144,7 +144,7 @@ func _draw() -> void:
 	if d["paused"]:
 		draw_rect(Rect2(cx, 0, cw, BattleField.VIEW.y), Color(0, 0, 0, 0.45))
 		_text(Vector2(cx, 420), "ПАУЗА", 44, YELLOW, HORIZONTAL_ALIGNMENT_CENTER, cw)
-		_text(Vector2(cx, 470), "ESC — продолжить · R — заново", 20, WHITE, HORIZONTAL_ALIGNMENT_CENTER, cw)
+		_text(Vector2(cx, 470), "ESC — продолжить · R — заново · Q — на карту", 20, WHITE, HORIZONTAL_ALIGNMENT_CENTER, cw)
 	var res: Dictionary = d["result"]
 	if not res.is_empty():
 		var r := Rect2(cx + 70, 240, cw - 140, 380)
@@ -162,7 +162,7 @@ func _draw() -> void:
 			var yy: float = r.position.y + 170 + i * 30
 			_text(Vector2(r.position.x + 30, yy), rows[i][0], 18, GREY)
 			_text(Vector2(r.end.x - 30, yy), rows[i][1], 18, WHITE, HORIZONTAL_ALIGNMENT_RIGHT, 0.0)
-		_text(Vector2(r.position.x, r.end.y - 18), "R — ещё раз", 18, GREY, HORIZONTAL_ALIGNMENT_CENTER, r.size.x)
+		_text(Vector2(r.position.x, r.end.y - 18), "итоги вылета…", 18, GREY, HORIZONTAL_ALIGNMENT_CENTER, r.size.x)
 
 
 func _star(c: Vector2, rad: float, col: Color) -> void:

@@ -26,6 +26,8 @@ const KEEP := 128.0            # запас перед выгрузкой (чт�
 @export_enum("Авто", "Низкое", "Среднее", "Высокое") var quality := 0
 ## Показывать наземные цели неподвижными моделями (в бою ими управляет battle.gd).
 var static_ground := true
+## Фоновый режим (главное меню): самолёт летает сам, клавиши и отладочная строка отключены.
+var demo := false
 var player_plane := "spitfire"
 
 ## Замер на Intel HD 520 (1110×940): тени +6 мс, размытие +12 мс, MSAA 2× +8 мс.
@@ -157,6 +159,9 @@ func _spawn_plane(id: String, parent: Node = null) -> Node3D:
 func _process(delta: float) -> void:
 	if level.is_empty():
 		return
+	if demo:
+		_demo_tick(delta)
+		return
 	if Input.is_key_pressed(KEY_R):
 		_reset()
 	if Input.is_action_just_pressed("ui_page_up") or Input.is_key_pressed(KEY_EQUAL):
@@ -215,6 +220,21 @@ func _update_clouds(delta: float) -> void:
 		node.rotation.y = _cloud_rng.randf() * TAU
 		node.scale = Vector3.ONE * _cloud_rng.randf_range(1.0, 1.6)
 		_clouds.append([node, mat, _cloud_rng.randf_range(-4.0, 4.0)])
+
+
+func _demo_tick(delta: float) -> void:
+	scroll += float(level["scroll"]) * delta
+	if scroll > float(level["length"]) - AHEAD:
+		_reset()
+	_rig.position = Vector3(0.0, 0.0, -scroll)
+	var tt := Time.get_ticks_msec() / 1000.0
+	if _player:
+		_player.position = Vector3(sin(tt * 0.4) * 60.0, ALT + 6.0, 40.0 + sin(tt * 0.23) * 20.0)
+		_player.rotation = Vector3(0, 0, -cos(tt * 0.4) * 0.35)
+	_spin_props(delta)
+	_stream()
+	_update_clouds(delta)
+	_hud.visible = false
 
 
 func _spin_props(delta: float) -> void:

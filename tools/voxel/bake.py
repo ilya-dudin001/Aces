@@ -1,6 +1,6 @@
 """«Печь» воксельных ассетов.
 
-  python -m tools.voxel.bake [каталог] [--planes | --props | --terrain | --mission=ID[,ID…]]
+  python -m tools.voxel.bake [каталог] [--planes | --props | --terrain | --data | --mission=ID[,ID…] | --mission=playable]
 
 Без флагов печёт всё (миссия по умолчанию — 1-3). Каталог по умолчанию — godot/assets/voxel/:
   planes/<id>.glb        — все самолёты игрока, противника, союзники; винты отдельными узлами;
@@ -9,7 +9,9 @@
   props/<имя>__shadow.glb — грубые копии деревьев и кустов только для теней;
   props/crater_*.glb, props/cloud_*.glb — воронки и облака для эффектов боя;
   normandy_test.glb      — один кусок миссии 1-3 со всеми объектами (сцена style_test);
-  missions/<id>/         — миссия целиком: chunk_NNN.glb + level.json (см. terrain3d.bake_mission).
+  missions/<id>/         — миссия целиком: chunk_NNN.glb + level.json (см. terrain3d.bake_mission);
+                           --mission=playable — все миссии, которые бой в 3D уже умеет;
+  game.json              — данные игры для меню, ангара и кампании (см. game_data.py).
 """
 import os
 import sys
@@ -95,9 +97,14 @@ def main(out=DEFAULT_OUT, only=None):
         from . import terrain3d
         terrain3d.bake_normandy_test(os.path.join(out, "normandy_test.glb"))
         print(f"местность: {time.time() - t0:.1f} с")
+    if only in (None, "data"):
+        from . import game_data
+        game_data.bake(os.path.join(out, "game.json"))
     if only is None or only.startswith("mission"):
-        from . import terrain3d
+        from . import terrain3d, game_data
         ids = only.split("=", 1)[1].split(",") if only and "=" in only else ["1-3"]
+        if ids == ["playable"]:
+            ids = game_data.playable_ids()
         for mid in ids:
             terrain3d.bake_mission(mid, os.path.join(out, "missions", mid))
         print(f"миссии: {time.time() - t0:.1f} с")

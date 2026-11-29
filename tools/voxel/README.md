@@ -8,6 +8,8 @@ Godot открывает `.glb` без плагинов.
 python -m tools.voxel.bake                          # всё → godot/assets/voxel/ (~30 с)
 python -m tools.voxel.bake путь --planes            # только самолёты (--props, --terrain)
 python -m tools.voxel.bake --mission=1-3,4-1        # миссии целиком (~15 с на миссию)
+python -m tools.voxel.bake --mission=playable       # все миссии, играбельные в 3D
+python -m tools.voxel.bake --data                   # только game.json (данные игры для меню и сохранения)
 ```
 
 ## Что получается
@@ -18,6 +20,7 @@ python -m tools.voxel.bake --mission=1-3,4-1        # миссии целико�
 | `props/*.glb` — деревья, кусты, дома, сарай, церковь, мост, мешки с песком, Flak 38, Pz.IV, радар | `props.py`, процедурно |
 | `normandy_test.glb` — кусок миссии 1-3 одним файлом (сцена `style_test`) | `terrain3d.bake_normandy_test` |
 | `missions/<id>/chunk_NNN.glb` + `level.json` — миссия целиком | `terrain3d.bake_mission` |
+| `game.json` — самолёты, модули, детали, перки, достижения, кампания, сложность | `game_data.py` из `aces/data` и `aces/game` |
 
 ## Миссия целиком (этап 1)
 
