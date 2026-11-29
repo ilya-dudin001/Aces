@@ -62,6 +62,12 @@ func _ready() -> void:
 		push_error("Нет %s: выполните python -m tools.voxel.bake --mission=%s" % [path, mission_id])
 		return
 	level = JSON.parse_string(FileAccess.get_file_as_string(path))
+	# пропорции кадра 1110×940: на широком экране по бокам поля (будущие панели интерфейса).
+	# Задаём здесь, а не только в project.godot: открытый редактор держит старые настройки проекта.
+	var win := get_tree().root
+	win.content_scale_size = Vector2i(1110, 940)
+	win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+	win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
 	var tod: String = level.get("time", "day")
 	_env = VoxelEnv.make_environment(tod)
 	add_child(_env)
@@ -165,10 +171,11 @@ func _process(delta: float) -> void:
 	var calls := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
 	var vp := get_viewport()
 	_hud.text = ("Миссия %s «%s» · %s\nпрокрутка %d / %d px · чанков %d (+%d в загрузке) · скорость ×%.1f\n"
-		+ "FPS %d · треугольников %d тыс. · вызовов отрисовки %d · %s · 3D %d×%d\n"
+		+ "FPS %d · треугольников %d тыс. · вызовов отрисовки %d · %s · %s · 3D %d×%d\n"
 		+ "F7 качество: %s · F1 тени %s · F2 размытие %s · F3 сглаживание %s · F4 свечение %s · F5 рендер %d%% · F6 объекты %s") % [
 		mission_id, level.get("name", ""), level.get("time", ""), int(scroll), int(length), _chunks.size(),
 		_pending.size(), speed_mult, int(_fps_avg), int(tris / 1000), calls, RenderingServer.get_video_adapter_name(),
+		str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "?")),
 		int(_px().x * vp.scaling_3d_scale), int(_px().y * vp.scaling_3d_scale),
 		PRESETS[_preset]["name"], _on(_sun.shadow_enabled),
 		_on((_cam.attributes as CameraAttributesPractical).dof_blur_far_enabled), _aa_name(vp),
