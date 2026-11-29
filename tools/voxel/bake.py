@@ -5,6 +5,7 @@
 Без флагов печёт всё (миссия по умолчанию — 1-3). Каталог по умолчанию — godot/assets/voxel/:
   planes/<id>.glb        — все самолёты игрока, противника, союзники; винты отдельными узлами;
   props/<имя>.glb        — деревья, дома, церковь, мост, укрепления, техника, радар;
+  props/<имя>__shadow.glb — грубые копии деревьев и кустов только для теней;
   normandy_test.glb      — один кусок миссии 1-3 со всеми объектами (сцена style_test);
   missions/<id>/         — миссия целиком: chunk_NNN.glb + level.json (см. terrain3d.bake_mission).
 """
@@ -72,7 +73,11 @@ def main(out=DEFAULT_OUT, only=None):
         print(f"самолёты: {time.time() - t0:.1f} с")
     if only in (None, "props"):
         for name, fn in PROP_MODELS.items():
-            model_scene(name, fn()).write(os.path.join(out, "props", name + ".glb"))
+            g = fn()
+            model_scene(name, g).write(os.path.join(out, "props", name + ".glb"))
+            if name.startswith(("tree", "bush")):      # их тысячи: тень — от грубой копии
+                model_scene(name + "__shadow", props.shadow_proxy(g)).write(
+                    os.path.join(out, "props", name + "__shadow.glb"))
         print(f"объекты: {time.time() - t0:.1f} с")
     if only in (None, "terrain"):
         from . import terrain3d

@@ -423,6 +423,20 @@ def bunker(seed=4):
     return g.trim_base()
 
 
+def shadow_proxy(g, k=2, fill=3):
+    """Грубая копия модели для теней: блоки k×k×k, занятые хотя бы fill вокселями.
+
+    Тень от кроны из крупных кубов неотличима от детальной, а треугольников в 5–8 раз меньше."""
+    nx, ny, nz = g.shape
+    px, py, pz = (-nx) % k, (-ny) % k, (-nz) % k
+    occ = np.pad(g.v > 0, ((0, px), (0, py), (0, pz)))
+    X, Y, Z = occ.shape
+    blk = occ.reshape(X // k, k, Y // k, k, Z // k, k).sum((1, 3, 5)) >= fill
+    out = Grid(1, 1, 1, g.size * k, g.origin, Palette())
+    out.v = np.where(blk, out.pal.get((60, 90, 40)), 0).astype(np.int32)
+    return out
+
+
 def _trim_base(self):
     """Обрезает пустоту и ставит пивот в центр основания."""
     occ = np.argwhere(self.v > 0)

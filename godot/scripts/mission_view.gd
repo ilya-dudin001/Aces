@@ -39,6 +39,7 @@ var _base := ""
 var _chunks := {}              # индекс → Node3D
 var _pending := {}             # индекс → путь
 var _meshes := {}              # модель → Mesh
+var _shadow_meshes := {}       # модель → грубая копия только для теней (деревья, кусты)
 var _prop_mat: StandardMaterial3D
 var _rig: Node3D
 var _player: Node3D
@@ -69,6 +70,9 @@ func _ready() -> void:
 		var p := ASSETS + "props/%s.glb" % model
 		if ResourceLoader.exists(p):
 			_meshes[model] = VoxelEnv.first_mesh(load(p))
+		var sp := ASSETS + "props/%s__shadow.glb" % model
+		if ResourceLoader.exists(sp):
+			_shadow_meshes[model] = VoxelEnv.first_mesh(load(sp))
 	_rig = Node3D.new()                 # движется вместе с прокруткой: камера и игрок внутри
 	add_child(_rig)
 	var cam := Camera3D.new()
@@ -280,19 +284,30 @@ func _build_chunk(scene: PackedScene, c: Dictionary) -> Node3D:
 		if not _meshes.has(model):
 			continue
 		var list: Array = by[model]
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = _meshes[model]
-		mm.instance_count = list.size()
-		for k in list.size():
-			var p: Array = list[k]
-			var s: float = p[5]
-			var basis := Basis(Vector3.UP, deg_to_rad(float(p[4]))).scaled(Vector3(s, s, s))
-			mm.set_instance_transform(k, Transform3D(basis, Vector3(p[1], p[3], -float(p[2]))))
-		var mmi := MultiMeshInstance3D.new()
-		mmi.multimesh = mm
-		mmi.material_override = _prop_mat
-		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		mmi.visible = _props_visible
-		node.add_child(mmi)
+		var xf: Array[Transform3D] = []
+		for p in list:
+			var sc: float = p[5]
+			var basis := Basis(Vector3.UP, deg_to_rad(float(p[4]))).scaled(Vector3(sc, sc, sc))
+			xf.append(Transform3D(basis, Vector3(p[1], p[3], -float(p[2]))))
+		# у деревьев тень отбрасывает грубая копия: сама крона в карту теней не рисуется
+		var proxy: Mesh = _shadow_meshes.get(model)
+		node.add_child(_multimesh(_meshes[model], xf, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if proxy
+			else GeometryInstance3D.SHADOW_CASTING_SETTING_ON))
+		if proxy:
+			node.add_child(_multimesh(proxy, xf, GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY))
 	return node
+
+
+func _multimesh(mesh: Mesh, xf: Array[Transform3D], shadows: GeometryInstance3D.ShadowCastingSetting) -> MultiMeshInstance3D:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = mesh
+	mm.instance_count = xf.size()
+	for k in xf.size():
+		mm.set_instance_transform(k, xf[k])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.material_override = _prop_mat
+	mmi.cast_shadow = shadows
+	mmi.visible = _props_visible
+	return mmi
