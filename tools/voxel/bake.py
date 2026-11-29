@@ -4,8 +4,10 @@
 
 Без флагов печёт всё (миссия по умолчанию — 1-3). Каталог по умолчанию — godot/assets/voxel/:
   planes/<id>.glb        — все самолёты игрока, противника, союзники; винты отдельными узлами;
+  planes/<id>__parts.glb — те же самолёты, разрезанные на части (фюзеляж, крылья, хвост) для гибели;
   props/<имя>.glb        — деревья, дома, церковь, мост, укрепления, техника, радар;
   props/<имя>__shadow.glb — грубые копии деревьев и кустов только для теней;
+  props/crater_*.glb, props/cloud_*.glb — воронки и облака для эффектов боя;
   normandy_test.glb      — один кусок миссии 1-3 со всеми объектами (сцена style_test);
   missions/<id>/         — миссия целиком: chunk_NNN.glb + level.json (см. terrain3d.bake_mission).
 """
@@ -30,12 +32,17 @@ def to_gl(p):
 
 
 def plane_scene(pid, spec):
+    """(модель самолёта, его части для разваливания)."""
     g, prs = planes3d.build(spec)
     sc = gltf.Scene()
     root = sc.add_node(pid, sc.add_mesh(pid, mesher.build_all(g)))
     for name, pg, hub in prs:
         sc.add_node(name, sc.add_mesh(name, mesher.build_all(pg)), translation=to_gl(hub), parent=root)
-    return sc
+    parts = gltf.Scene()
+    proot = parts.add_node(pid + "_parts")
+    for name, pg, c in planes3d.split_parts(g):
+        parts.add_node(name, parts.add_mesh(name, mesher.build_all(pg)), translation=to_gl(c), parent=proot)
+    return sc, parts
 
 
 def model_scene(name, grid):
@@ -59,6 +66,9 @@ PROP_MODELS = {
     "truck": props.truck,
     "halftrack": props.halftrack,
     "bunker": props.bunker,
+    "crater_s": lambda: props.crater(4.0, 1),
+    "crater_m": lambda: props.crater(7.0, 2),
+    **{f"cloud_{i}": (lambda i=i: props.cloud(500 + i, 0.8 + 0.25 * i)) for i in range(4)},
 }
 
 
@@ -69,7 +79,9 @@ def main(out=DEFAULT_OUT, only=None):
     if only in (None, "planes"):
         for group in (S.PLAYER, S.ENEMY, S.ALLY):
             for pid, spec in group.items():
-                plane_scene(pid, spec).write(os.path.join(out, "planes", pid + ".glb"))
+                sc, parts = plane_scene(pid, spec)
+                sc.write(os.path.join(out, "planes", pid + ".glb"))
+                parts.write(os.path.join(out, "planes", pid + "__parts.glb"))
         print(f"самолёты: {time.time() - t0:.1f} с")
     if only in (None, "props"):
         for name, fn in PROP_MODELS.items():

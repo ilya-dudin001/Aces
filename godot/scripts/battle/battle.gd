@@ -179,6 +179,10 @@ var intro := true
 var dmg_total := 0.0
 var p_t := 0.0
 
+var _parts: Array = []         # падающие части сбитых самолётов: [узел, скорость, угл. скорость, дым, корпус?, время]
+var _craters: Array = []       # [узел, wy]
+var _hmap: Dictionary
+
 var _pb_mm: MultiMesh
 var _eb_mm: MultiMesh
 var _coin_mm: MultiMesh
@@ -201,6 +205,7 @@ func _ready() -> void:
 	_road = B["road_x"] if B["road_x"] != null else []
 	_rail = B["rail_x"] if B["rail_x"] != null else []
 	groups = B["groups"].duplicate()
+	_hmap = level.get("hmap", {})
 	var goal: Dictionary = B["goal"]
 	hunt_kind = goal.get("kind", "")
 	hunt_need = int(goal.get("need", 0))
@@ -326,6 +331,7 @@ func _process(delta: float) -> void:
 	field.begin_frame()
 	_spin_props(delta if not paused else 0.0)
 	_stream()
+	_update_clouds(dt)
 	_sync_visuals(delta)
 	if debug_hud:
 		_update_debug_hud()
@@ -395,6 +401,8 @@ func _step(dt: float) -> void:
 		_update_pickup(p, dt)
 	for pp in popups:
 		pp[4] += dt
+	_update_parts(dt)
+	_update_craters()
 	if combo_t > 0.0:
 		combo_t -= dt
 		if combo_t <= 0.0:
@@ -574,6 +582,7 @@ func _hit_player(dmg: float) -> bool:
 		alive = false
 		fx.explode(field.to_world(px, py, FLY), "big")
 		if _player:
+			_break_apart(_player, player_plane, _air_velocity(px, py, pvx, pvy))
 			_player.visible = false
 		_set_state("dead")
 		banner = ["САМОЛЁТ СБИТ", "Миссия провалена"]
@@ -594,8 +603,7 @@ func _air_strike() -> void:
 
 
 func _strike_boom(i: int) -> void:
-	fx.explode(field.to_world(rng.randf_range(20, FW - 20), rng.randf_range(30, FH - 40), 8.0),
-		"small" if i % 2 else "mid")
+	_ground_hit(_ground_point(rng.randf_range(20, FW - 20), rng.randf_range(30, FH - 40)), i % 2 == 0)
 
 
 func _strike_hit(dmg: float) -> void:
@@ -939,7 +947,8 @@ func _collide() -> void:
 
 
 func _ground_blast(x: float, y: float, radius: float, dmg: float) -> void:
-	fx.explode(field.to_world(x, y, 8.0), "small" if radius > 14 else "tiny")
+	var gp := _ground_point(x, y)
+	_ground_hit(gp, radius > 14)
 	for g in ground:
 		if not g.dead and not g.wreck and (g.fx - x) * (g.fx - x) + (g.fy - y) * (g.fy - y) < (radius + g.r) * (radius + g.r):
 			_damage(g, dmg * float(lo["ground_mult"]) * (float(lo["armor_mult"]) if g.armored else 1.0))
@@ -963,8 +972,9 @@ func _on_kill(e) -> void:
 		ey = e.y
 		var wpos := field.to_world(ex, ey, FLY)
 		fx.explode(wpos, "mid" if big else "small")
-		fx.debris(wpos, Color(0.45, 0.47, 0.5), 10, 1.0)
+		fx.debris(wpos, Color(0.45, 0.47, 0.5), 6, 1.0)
 		if e.node:
+			_break_apart(e.node, e.eid, _air_velocity(e.x, e.y, e.vx, e.vy))
 			e.node.queue_free()
 		if groups.has(str(e.group)):
 			groups[str(e.group)] -= 1
@@ -979,6 +989,7 @@ func _on_kill(e) -> void:
 		ex = e.fx
 		ey = e.fy
 		fx.explode(Vector3(e.x, e.z + 3.0, -e.wy), "big" if e.kind == "fuel" else ("mid" if big else "small"))
+		fx.ground_burst(Vector3(e.x, e.z, -e.wy), 1.3 if big else 1.0)
 		_make_wreck(e)
 		if e.hunt:
 			hunt_killed += 1
@@ -1072,6 +1083,129 @@ func _collect(p: Pick) -> void:
 		"crate":
 			crates += 1
 			_popup("ТРОФЕЙНЫЙ ЯЩИК!", px, py - 20, Color(0.94, 0.78, 0.47))
+
+
+# ======================================================================
+# ЭФФЕКТЫ: КАРТА ВЫСОТ, ОБЛОМКИ, ВОРОНКИ
+# ======================================================================
+## Высота земли (мировые ед.) и вода по грубой карте из «печи» (level.json → hmap).
+func _ground_at(x: float, wy: float) -> Array:
+	if _hmap.is_empty():
+		return [6.0, false]
+	var rows: Array = _hmap["rows"]
+	var cell: float = _hmap["cell"]
+	var j := int(clamp(wy / cell, 0, rows.size() - 1))
+	var row: String = rows[j]
+	var i := int(clamp((x - float(_hmap["x0"])) / cell, 0, row.length() - 1))
+	var ch := row[i]
+	if ch == "w":
+		return [2.0 * float(_hmap["voxel"]) * 0.5 + 2.0, true]
+	return [int(ch) * float(_hmap["voxel"]), false]
+
+
+## Точка на земле, которую игрок видит в точке поля (x, y).
+func _ground_point(x: float, y: float) -> Vector3:
+	var p := field.to_world(x, y, 6.0)
+	var g: Array = _ground_at(p.x, -p.z)
+	return field.to_world(x, y, float(g[0]))
+
+
+## Попадание бомбы/авиаудара в землю: взрыв, комья, воронка (или всплеск в воде).
+func _ground_hit(p: Vector3, big: bool) -> void:
+	var g: Array = _ground_at(p.x, -p.z)
+	if g[1]:
+		fx.splash(p, 1.2 if big else 0.8)
+		return
+	fx.explode(p + Vector3(0, 2, 0), "small" if big else "tiny")
+	fx.ground_burst(p, 1.2 if big else 0.8)
+	_crater(p, big)
+
+
+func _crater(p: Vector3, big: bool) -> void:
+	var sc := _scene("crater_m" if big else "crater_s")
+	if sc == null:
+		return
+	var node := sc.instantiate() as Node3D
+	add_child(node)
+	VoxelEnv.prepare(node, false)
+	node.position = p + Vector3(0, 0.06, 0)
+	node.rotation.y = rng.randf() * TAU
+	_craters.append([node, -p.z])
+
+
+func _update_craters() -> void:
+	var keep: Array = []
+	for c in _craters:
+		if float(c[1]) < scroll - BEHIND - 60.0:
+			c[0].queue_free()
+		else:
+			keep.append(c)
+	_craters = keep
+
+
+## Скорость точки поля в мире: движение по полю + прокрутка (поле едет вместе с камерой).
+func _air_velocity(x: float, y: float, vx: float, vy: float) -> Vector3:
+	var a := field.to_world(x, y, FLY)
+	var b := field.to_world(x + vx * 0.1, y + vy * 0.1, FLY)
+	return (b - a) / 0.1 + Vector3(0, 0, -scroll_v)
+
+
+## Самолёт разваливается: фюзеляж, крылья и хвост кувыркаются, дымят и падают.
+func _break_apart(plane: Node3D, id: String, vel: Vector3) -> void:
+	var path := ASSETS + "planes/%s__parts.glb" % id
+	if not _scenes.has(path):
+		_scenes[path] = load(path) if ResourceLoader.exists(path) else null
+	var sc: PackedScene = _scenes[path]
+	if sc == null:
+		return
+	var inst := sc.instantiate() as Node3D
+	add_child(inst)
+	VoxelEnv.prepare(inst)
+	inst.global_transform = plane.global_transform
+	var center := plane.global_position
+	for n in inst.find_children("Part_*", "", true, false):
+		var part := n as Node3D
+		part.reparent(self)
+		var out := part.global_position - center
+		out.y = 0.0
+		var v := vel * 0.6 + out.normalized() * rng.randf_range(10, 24) + Vector3(0, rng.randf_range(4, 14), 0)
+		var w := Vector3(rng.randf_range(-4, 4), rng.randf_range(-3, 3), rng.randf_range(-5, 5))
+		_parts.append([part, v, w, 0.0, part.name == "Part_body", 0.0])
+	inst.queue_free()
+
+
+func _update_parts(dt: float) -> void:
+	var keep: Array = []
+	for p in _parts:
+		var node: Node3D = p[0]
+		var v: Vector3 = p[1]
+		var w: Vector3 = p[2]
+		v.y -= 70.0 * dt
+		v *= 1.0 - 0.3 * dt
+		node.global_position += v * dt
+		node.rotate(Vector3.RIGHT, w.x * dt)
+		node.rotate(Vector3.UP, w.y * dt)
+		node.rotate(Vector3.FORWARD, w.z * dt)
+		p[1] = v
+		p[5] += dt
+		p[3] -= dt
+		if p[3] <= 0.0:
+			p[3] = 0.05 if p[4] else 0.12
+			fx.smoke(node.global_position, true)
+		var g: Array = _ground_at(node.global_position.x, -node.global_position.z)
+		if node.global_position.y <= float(g[0]) + 0.5 or p[5] > 6.0:
+			var at := Vector3(node.global_position.x, float(g[0]), node.global_position.z)
+			if g[1]:
+				fx.splash(at, 1.0 if p[4] else 0.6)
+			else:
+				fx.explode(at + Vector3(0, 2, 0), "small" if p[4] else "tiny")
+				fx.ground_burst(at, 0.9 if p[4] else 0.5)
+				if p[4]:
+					_crater(at, false)
+			node.queue_free()
+			continue
+		keep.append(p)
+	_parts = keep
 
 
 # ======================================================================

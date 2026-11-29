@@ -56,6 +56,32 @@ func explode(pos: Vector3, size := "small") -> void:
 	debris(pos, Color(0.2, 0.18, 0.16), int(8 * k), k)
 
 
+## Взрыв на земле: огонь, комья земли по дуге и столб пыли.
+func ground_burst(pos: Vector3, k := 1.0) -> void:
+	for i in int(12 * k):
+		var d := _rand_dir()
+		d.y = abs(d.y) + 0.3
+		_add(pos + Vector3(0, 1, 0), d * _rng.randf_range(8, 22) * k, _rng.randf_range(0.25, 0.45),
+			_rng.randf_range(1.6, 3.0) * k, Color(1.0, 0.9, 0.6), Color(0.95, 0.4, 0.1))
+	for i in int(14 * k):
+		var d := _rand_dir()
+		d.y = abs(d.y) * 1.5 + 0.6
+		_add(pos, d.normalized() * _rng.randf_range(18, 40) * k, _rng.randf_range(0.6, 1.0),
+			_rng.randf_range(0.8, 1.6) * k, Color(0.36, 0.27, 0.18), Color(0.25, 0.19, 0.13), -80.0)
+	for i in int(8 * k):
+		_add(pos + _rand_dir() * 3 * k, Vector3(_rng.randf_range(-3, 3), _rng.randf_range(6, 12), _rng.randf_range(-3, 3)),
+			_rng.randf_range(0.9, 1.6), _rng.randf_range(2.5, 4.5) * k, Color(0.55, 0.48, 0.38), Color(0.42, 0.38, 0.32))
+
+
+## Всплеск на воде: белые и голубые кубы вверх и в стороны.
+func splash(pos: Vector3, k := 1.0) -> void:
+	for i in int(22 * k):
+		var a := _rng.randf() * TAU
+		var v := Vector3(cos(a) * _rng.randf_range(4, 14), _rng.randf_range(16, 34), sin(a) * _rng.randf_range(4, 14)) * k
+		var c := Color(0.92, 0.96, 1.0) if i % 3 else Color(0.55, 0.75, 0.9)
+		_add(pos, v, _rng.randf_range(0.6, 1.0), _rng.randf_range(0.9, 1.8) * k, c, Color(0.7, 0.82, 0.9), -70.0)
+
+
 ## Обломки, разлетающиеся по дуге и падающие.
 func debris(pos: Vector3, col: Color, n := 8, k := 1.0) -> void:
 	for i in n:

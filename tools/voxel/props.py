@@ -423,6 +423,49 @@ def bunker(seed=4):
     return g.trim_base()
 
 
+def crater(r=6.0, seed=0):
+    """Воронка (PROP): выжженное дно, светлый бруствер и комья земли вокруг. Ставится на землю."""
+    rnd = random.Random(seed)
+    n = int(2 * r + 6)
+    g = _grid(n, n, 2, PROP)
+    c = n / 2
+    for i in range(n):
+        for j in range(n):
+            d = math.hypot(i + 0.5 - c, j + 0.5 - c) / r
+            d += (vnoise(i * 0.6 + seed, j * 0.6, seed) - 0.5) * 0.25
+            if d < 0.62:
+                g.set(i, j, 0, (52, 42, 34) if d < 0.4 else (74, 58, 44))
+            elif d < 0.95:
+                g.set(i, j, 0, (128, 102, 72))
+                if d < 0.85 and rnd.random() < 0.55:
+                    g.set(i, j, 1, (140, 112, 80))
+            elif d < 1.35 and rnd.random() < 0.18:
+                g.set(i, j, 0, (110, 88, 62))
+    return g.trim_base()
+
+
+def cloud(seed=0, size=1.0):
+    """Кучевое облако из кубов (воксель 2 ед.): плоское дно, бугристая белая шапка."""
+    rnd = random.Random(seed)
+    nx, ny = int(26 * size), int(18 * size)
+    g = Grid(nx, ny, 10, 2.0, (-nx, -ny, 0.0), Palette())
+    blobs = [(rnd.uniform(0.25, 0.75) * nx, rnd.uniform(0.3, 0.7) * ny, rnd.uniform(4, 7) * size)
+             for _ in range(5 + int(3 * size))]
+    for i in range(nx):
+        for j in range(ny):
+            h = 0.0
+            for bx, by, br in blobs:
+                d = math.hypot(i + 0.5 - bx, (j + 0.5 - by) * 1.3)
+                if d < br:
+                    h = max(h, (br - d) / br * 9 * size ** 0.5)
+            h += (vnoise(i * 0.5 + seed, j * 0.5, seed) - 0.5) * 1.5
+            top = int(min(9, h))
+            for k in range(top):
+                col = (246, 248, 250) if k >= top - 1 else ((226, 230, 236) if k > 1 else (200, 206, 216))
+                g.set(i, j, k, col)
+    return g.trim_base()
+
+
 def shadow_proxy(g, k=2, fill=3):
     """Грубая копия модели для теней: блоки k×k×k, занятые хотя бы fill вокселями.
 

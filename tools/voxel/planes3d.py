@@ -285,7 +285,36 @@ def build(spec):
                         if (Xs[i] - hx) ** 2 + (Zs[k] - hz) ** 2 <= r * r:
                             g.v[i, j, k] = g.pal.get(spin)
             props.append((name, _prop_grid(prop), (hx, L / 2 - hy + 1.0, hz - zb)))
+    g.parts_info = dict(mat=mat, Xs=Xs, PYs=PYs, L=L, maxR=maxR)
     return g, props
+
+
+def split_parts(g):
+    """Части для разваливания при гибели: фюзеляж, левое и правое крыло, хвост.
+
+    Возвращает [(имя, сетка, центр части в координатах модели)]; сетка смещена так,
+    что пивот части — её центр масс (части кувыркаются вокруг себя)."""
+    info = g.parts_info
+    mat, Xs, PYs, L, maxR = info["mat"], info["Xs"], info["PYs"], info["L"], info["maxR"]
+    occ = g.v > 0
+    X = Xs[:, None, None]
+    PY = PYs[None, :, None]
+    tail = occ & (PY > L * 0.66)
+    side = occ & ~tail & (np.abs(X) > maxR + 0.8) & (mat != P.M_FUSE) & (mat != P.M_GLASS)
+    groups = [("Part_tail", tail), ("Part_wing_l", side & (X < 0)), ("Part_wing_r", side & (X > 0))]
+    body = occ & ~tail & ~side
+    groups.insert(0, ("Part_body", body))
+    out = []
+    ox, oy, oz = g.origin
+    for name, m in groups:
+        idx = np.argwhere(m)
+        if len(idx) == 0:
+            continue
+        c = (idx.mean(0) + 0.5) * g.size + np.array([ox, oy, oz])
+        pg = Grid(1, 1, 1, g.size, (ox - c[0], oy - c[1], oz - c[2]), g.pal)
+        pg.v = np.where(m, g.v, 0).astype(np.int32)
+        out.append((name, pg, (float(c[0]), float(c[1]), float(c[2]))))
+    return out
 
 
 def _prop_grid(prop):

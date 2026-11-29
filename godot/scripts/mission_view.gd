@@ -56,6 +56,11 @@ var _cam: Camera3D
 var _props_visible := true
 var _fps_avg := 0.0
 var _preset := 0
+## Облака: число по погоде миссии, высота — над плоскостью полёта.
+const CLOUDS := {"clear": 3, "cloudy": 8, "storm": 7, "rain": 6, "fog": 3, "snow": 5, "sand": 0}
+var _clouds: Array = []        # [узел, материал, скорость сноса]
+var _cloud_scenes: Array = []
+var _cloud_rng := RandomNumberGenerator.new()
 
 
 func _ready() -> void:
@@ -101,6 +106,11 @@ func _ready() -> void:
 	cam.look_at_from_position(target + Vector3(0.0, distance * cos(pr), distance * sin(pr)), target)
 	cam.current = true
 	_player = _spawn_plane(player_plane)
+	_cloud_rng.seed = hash(mission_id)
+	for i in 4:
+		var cp := ASSETS + "props/cloud_%d.glb" % i
+		if ResourceLoader.exists(cp):
+			_cloud_scenes.append(load(cp))
 	if quality == 0:
 		var integrated := RenderingServer.get_video_adapter_type() == RenderingDevice.DEVICE_TYPE_INTEGRATED_GPU
 		_apply_preset(0 if integrated else 2)
@@ -168,7 +178,43 @@ func _process(delta: float) -> void:
 		_player.rotation = Vector3(0, 0, lerp(_player.rotation.z, -v.x * 0.45, min(1.0, delta * 6.0)))
 	_spin_props(delta)
 	_stream()
+	_update_clouds(delta)
 	_update_debug_hud()
+
+
+## Облака держатся в окне подгрузки; новые появляются впереди. Внизу кадра,
+## где летает игрок, облака прозрачнее, чтобы не закрывать бой.
+func _update_clouds(delta: float) -> void:
+	if _cloud_scenes.is_empty():
+		return
+	var want: int = CLOUDS.get(str(level.get("weather", "clear")), 4)
+	var keep: Array = []
+	for c in _clouds:
+		var node: Node3D = c[0]
+		node.position.x += float(c[2]) * delta
+		if -node.position.z < scroll - BEHIND - 120.0:
+			node.queue_free()
+			continue
+		var sp := _cam.unproject_position(node.global_position)
+		var h := get_viewport().get_visible_rect().size.y
+		var mat: StandardMaterial3D = c[1]
+		mat.albedo_color.a = lerp(0.85, 0.3, clamp((sp.y / h - 0.45) / 0.4, 0.0, 1.0))
+		keep.append(c)
+	_clouds = keep
+	while _clouds.size() < want:
+		var first := _clouds.is_empty() and scroll < 1.0
+		var wy := scroll + (_cloud_rng.randf_range(-BEHIND, AHEAD + 250.0) if first else AHEAD + _cloud_rng.randf_range(60.0, 300.0))
+		var node := (_cloud_scenes[_cloud_rng.randi() % _cloud_scenes.size()] as PackedScene).instantiate() as Node3D
+		add_child(node)
+		var mat := VoxelEnv.vertex_material()
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.albedo_color = Color(1, 1, 1, 0.85)
+		for m in node.find_children("*", "MeshInstance3D", true, false):
+			(m as MeshInstance3D).material_override = mat
+		node.position = Vector3(_cloud_rng.randf_range(-230.0, 230.0), ALT + 40.0 + _cloud_rng.randf_range(0.0, 30.0), -wy)
+		node.rotation.y = _cloud_rng.randf() * TAU
+		node.scale = Vector3.ONE * _cloud_rng.randf_range(1.0, 1.6)
+		_clouds.append([node, mat, _cloud_rng.randf_range(-4.0, 4.0)])
 
 
 func _spin_props(delta: float) -> void:
@@ -271,6 +317,9 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _reset() -> void:
 	scroll = 0.0
+	for c in _clouds:
+		c[0].queue_free()
+	_clouds.clear()
 	for k in _chunks.keys():
 		_chunks[k].queue_free()
 	_chunks.clear()

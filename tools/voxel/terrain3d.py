@@ -354,6 +354,21 @@ def _prop_meshes(sc, names):
     return ids
 
 
+def height_map(mm, cell=8):
+    """Грубая карта для эффектов (куда падают обломки): ячейка cell px.
+
+    rows[j][i] — цифра высоты земли в вокселях (×TV ед.) или «w» — вода.
+    i — от левого края карты с полями (x = x0 + i·cell), j — по wy (wy = j·cell)."""
+    k = cell // 2
+    nc, nr = mm.ncols // k, mm.nrows // k
+    top = mm.top[:nc * k, :nr * k].reshape(nc, k, nr, k).max((1, 3))
+    wat = mm.water[:nc * k, :nr * k].reshape(nc, k, nr, k).mean((1, 3)) > 0.5
+    rows = []
+    for j in range(nr):
+        rows.append("".join("w" if wat[i, j] else str(min(9, int(top[i, j]))) for i in range(nc)))
+    return dict(cell=cell, x0=-(FIELD_W / 2 + PAD), voxel=TV, rows=rows)
+
+
 def ground_yaw(g, mm):
     """Курс наземной цели в градусах (как yaw объектов): вдоль дороги/рельсов или по angle игры."""
     T = mm.T
@@ -467,7 +482,7 @@ def bake_mission(mid, out_dir, log=print):
                  scroll=levelgen.SCROLL, chunk_px=CHUNK_PX, duration=m["duration"],
                  chunks=chunks, ground=ground, air=air,
                  models=sorted({p[0] for p in places} | {g[k] for g in ground for k in ("model", "extra") if g[k]}),
-                 battle=battle_data(world, mm))
+                 battle=battle_data(world, mm), hmap=height_map(mm))
     with open(os.path.join(out_dir, "level.json"), "w", encoding="utf-8") as f:
         json.dump(level, f, ensure_ascii=False, separators=(",", ":"))
     log(f"миссия {mid}: {len(chunks)} чанков, {total / 1e6:.1f} МБ, объектов {len(places)}, "
