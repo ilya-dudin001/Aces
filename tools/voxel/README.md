@@ -5,11 +5,10 @@
 Godot открывает `.glb` без плагинов.
 
 ```bash
-python -m tools.voxel.bake                 # всё → godot/assets/voxel/
-python -m tools.voxel.bake путь --planes   # только самолёты (--props, --terrain)
+python -m tools.voxel.bake                          # всё → godot/assets/voxel/ (~30 с)
+python -m tools.voxel.bake путь --planes            # только самолёты (--props, --terrain)
+python -m tools.voxel.bake --mission=1-3,4-1        # миссии целиком (~15 с на миссию)
 ```
-
-Полная сборка занимает около 10 секунд.
 
 ## Что получается
 
@@ -17,7 +16,36 @@ python -m tools.voxel.bake путь --planes   # только самолёты (
 |---|---|
 | `planes/<id>.glb` — 25 самолётов: игрок, противник, союзники | `aces/gfx/plane_specs.py`; винты — отдельные узлы `Prop`, `Prop_L`, `Prop_R` |
 | `props/*.glb` — деревья, кусты, дома, сарай, церковь, мост, мешки с песком, Flak 38, Pz.IV, радар | `props.py`, процедурно |
-| `normandy_test.glb` — кусок миссии 1-3 с расставленными объектами | `aces/gfx/terrain.py` (тот же сид, что в игре) + `terrain3d.py` |
+| `normandy_test.glb` — кусок миссии 1-3 одним файлом (сцена `style_test`) | `terrain3d.bake_normandy_test` |
+| `missions/<id>/chunk_NNN.glb` + `level.json` — миссия целиком | `terrain3d.bake_mission` |
+
+## Миссия целиком (этап 1)
+
+- **Та же карта, что в игре.** `terrain.generate(..., pad=64)` рисует карту с полями
+  по бокам. Центральные 288 px совпадают с картой игры байт в байт, края — продолжение
+  тех же шумов для наклонной камеры. Игра вызывает генератор с `pad=0`, её вывод не изменился.
+- **Наземные цели и волны** берутся из настоящего `World` игры: он создаётся без окна
+  с тем же сидом. Поэтому зенитки, ДОТы, радары охоты и колонны стоят там же, где в бою.
+- **Чанки** — полосы по 128 px вдоль полёта, на всю ширину (416 px).
+  Каждый собирается с каёмкой из соседних рядов: AO на стыках непрерывный,
+  лишних граней нет.
+- **Цвета** сглаживаются 3×3 (убирается дизеринг 2D-карты) и квантуются в палитру
+  темы из 28 цветов (k-means). Так грани сливаются, а миссия выглядит единообразно.
+- **Объекты:** мосты (дорога и железная дорога через реку), дома, церковь в центре
+  каждой деревни, лес и живые изгороди. Деревья ставятся по дрожащей сетке.
+
+### level.json
+
+| Поле | Что |
+|---|---|
+| `mission`, `name`, `theme`, `time`, `weather`, `duration` | из `campaign_data` |
+| `length`, `field_w`, `pad`, `voxel`, `scroll`, `chunk_px` | геометрия уровня, px; скорость прокрутки, px/с |
+| `chunks` | `[{file, y0, y1, props: [[модель, x, y, z, yaw°, масштаб], …]}]` |
+| `ground` | `[[wy, вид, x, параметры]]` — `World.gspawns` (x от центра поля) |
+| `air` | `[[время, вид, формация]]` — `World.waves` |
+| `models` | модели из `props/`, которые нужны миссии |
+
+Координаты: x от центра поля, y — вперёд (wy игры), z — вверх. В Godot это `Vector3(x, z, −y)`.
 
 ## Как устроено
 
@@ -46,22 +74,29 @@ python -m tools.voxel.bake путь --planes   # только самолёты (
 
 ## Проверочный рендер (без Godot)
 
-Каталог `preview/`: сцена на three.js с теми же камерой, солнцем и расстановкой,
-что и `godot/scripts/style_test.gd`, плюс валидатор glTF.
+Каталог `preview/` — сцены на three.js с теми же камерой и светом, что в Godot, и валидатор glTF.
+`shot.js` сам отдаёт файлы браузеру, HTTP-сервер не нужен.
 
 ```bash
-cd tools/voxel/preview && npm install
-python -m tools.voxel.bake tools/voxel/preview/assets      # из корня репозитория
-python3 -m http.server 8765 --directory tools/voxel/preview &
-node tools/voxel/preview/shot.js "scene.html" scene.png 1110 940
-node tools/voxel/preview/validate.js tools/voxel/preview/assets/normandy_test.glb
+cd tools/voxel/preview && npm install && cd -
+python -m tools.voxel.bake tools/voxel/preview/assets
+node tools/voxel/preview/shot.js "scene.html" scene.png 1110 940                 # кадр этапа 0
+node tools/voxel/preview/shot.js "mission.html?m=1-3&y=1800" m.png 1110 940      # миссия: кадр на позиции y
+node tools/voxel/preview/shot.js "mission.html?m=1-3&overview=1&w=2900&h=208" o.png 2900 208   # вся миссия сверху
+node tools/voxel/preview/validate.js tools/voxel/preview/assets/missions/1-3/chunk_000.glb
 ```
 
-Параметры камеры для `scene.html`: `?pitch=38&dist=290&fov=40`.
+Параметры камеры: `?pitch=38&dist=290&fov=40`. `mission.html` грузит только чанки
+в окне подгрузки, как `godot/scripts/mission_view.gd`.
 
-## Известные ограничения этапа 0
+## Известные ограничения
 
-- `normandy_test.glb` весит около 18 МБ: верхние грани земли почти не сливаются
-  из-за разнообразия цветов. На этапе 1 местность будет резаться на чанки,
-  а цвета квантоваться по палитре.
+- Миссия весит 45–60 МБ в `.glb` (около 1 МБ на чанк). Для релиза лучше хранить
+  компактные данные колонн (высота и индекс палитры, около 1 МБ на миссию) и собирать
+  меши в движке при подгрузке. Это вынести в отдельную задачу вместе с переходом на C#
+  или GDExtension для сборки мешей.
+- Темы кроме Нормандии собираются, но выглядят как Нормандия: лиственные деревья
+  на снегу, нет дюн, цехов и руин. Их внешний вид — этап 5 плана.
+- Поезда, корабли, заводы, ангары и склады пока без моделей: они есть в `level.json`,
+  но не рисуются.
 - Боссов и крупные уникальные здания лучше рисовать вручную в MagicaVoxel.

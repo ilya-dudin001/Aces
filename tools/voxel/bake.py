@@ -1,10 +1,12 @@
-"""«Печь» воксельных ассетов: python -m tools.voxel.bake [каталог]
+"""«Печь» воксельных ассетов.
 
-Пишет .glb в godot/assets/voxel/ (по умолчанию):
+  python -m tools.voxel.bake [каталог] [--planes | --props | --terrain | --mission=ID[,ID…]]
+
+Без флагов печёт всё (миссия по умолчанию — 1-3). Каталог по умолчанию — godot/assets/voxel/:
   planes/<id>.glb        — все самолёты игрока, противника, союзники; винты отдельными узлами;
-  props/<имя>.glb        — деревья, дома, церковь, мост, укрепления, танк, радар;
-  normandy_test.glb      — тестовый кусок Нормандии из генератора местности игры
-                           со всеми объектами, расставленными как на референсе.
+  props/<имя>.glb        — деревья, дома, церковь, мост, укрепления, техника, радар;
+  normandy_test.glb      — один кусок миссии 1-3 со всеми объектами (сцена style_test);
+  missions/<id>/         — миссия целиком: chunk_NNN.glb + level.json (см. terrain3d.bake_mission).
 """
 import os
 import sys
@@ -53,6 +55,9 @@ PROP_MODELS = {
     "flak38": props.flak38,
     "panzer4": props.panzer4,
     "radar": props.radar,
+    "truck": props.truck,
+    "halftrack": props.halftrack,
+    "bunker": props.bunker,
 }
 
 
@@ -73,6 +78,12 @@ def main(out=DEFAULT_OUT, only=None):
         from . import terrain3d
         terrain3d.bake_normandy_test(os.path.join(out, "normandy_test.glb"))
         print(f"местность: {time.time() - t0:.1f} с")
+    if only is None or only.startswith("mission"):
+        from . import terrain3d
+        ids = only.split("=", 1)[1].split(",") if only and "=" in only else ["1-3"]
+        for mid in ids:
+            terrain3d.bake_mission(mid, os.path.join(out, "missions", mid))
+        print(f"миссии: {time.time() - t0:.1f} с")
 
 
 if __name__ == "__main__":

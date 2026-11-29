@@ -49,13 +49,19 @@ def _greedy(keys):
     return out
 
 
-def build(grid, kinds=OPAQUE, hide_by=OPAQUE, ao=True):
+def build(grid, kinds=OPAQUE, hide_by=OPAQUE, ao=True, core=None):
     """Меш из вокселей с материалами kinds. Грань скрыта, если сосед из hide_by.
 
+    core — срез (tuple of slice) «своей» части сетки: остальное (каёмка из соседних
+    чанков) только закрывает грани и участвует в AO, но граней не порождает.
     Возвращает (positions, normals, colors, indices) или None, если граней нет."""
     v = grid.v
     shape = v.shape
     mine = grid.kind_mask(kinds)
+    if core is not None:
+        keep = np.zeros(shape, dtype=bool)
+        keep[core] = True
+        mine &= keep
     if not mine.any():
         return None
     hide = np.pad(grid.kind_mask(hide_by), 1)
@@ -137,19 +143,19 @@ def build(grid, kinds=OPAQUE, hide_by=OPAQUE, ao=True):
             np.array(col, dtype=np.float32), np.array(idx, dtype=np.uint32))
 
 
-def build_all(grid):
+def build_all(grid, core=None):
     """Примитивы по материалам: {kind: (pos, nor, col, idx)}."""
     out = {}
-    m = build(grid, (SOLID,), OPAQUE)
+    m = build(grid, (SOLID,), OPAQUE, core=core)
     if m:
         out[SOLID] = m
-    m = build(grid, (EMISSIVE,), OPAQUE, ao=False)
+    m = build(grid, (EMISSIVE,), OPAQUE, ao=False, core=core)
     if m:
         out[EMISSIVE] = m
-    m = build(grid, (GLASS,), (SOLID, EMISSIVE, GLASS), ao=False)
+    m = build(grid, (GLASS,), (SOLID, EMISSIVE, GLASS), ao=False, core=core)
     if m:
         out[GLASS] = m
-    m = build(grid, (WATER,), (SOLID, EMISSIVE, GLASS, WATER), ao=False)
+    m = build(grid, (WATER,), (SOLID, EMISSIVE, GLASS, WATER), ao=False, core=core)
     if m:
         out[WATER] = m
     return out

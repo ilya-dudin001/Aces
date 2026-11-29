@@ -69,9 +69,11 @@ class Scene:
             views.append(v)
             return len(views) - 1
 
-        def add_acc(arr, typ, comp, target, minmax=False):
+        def add_acc(arr, typ, comp, target, minmax=False, normalized=False):
             view = add_view(arr.tobytes(), target)
             a = dict(bufferView=view, componentType=comp, count=int(arr.shape[0]), type=typ)
+            if normalized:
+                a["normalized"] = True
             if minmax:
                 a["min"] = [float(x) for x in arr.min(0)]
                 a["max"] = [float(x) for x in arr.max(0)]
@@ -92,8 +94,15 @@ class Scene:
                     used.append(MATERIALS[kind])
                 p = add_acc(np.ascontiguousarray(pos, np.float32), "VEC3", 5126, 34962, True)
                 n = add_acc(np.ascontiguousarray(nor, np.float32), "VEC3", 5126, 34962)
-                c = add_acc(np.ascontiguousarray(col, np.float32), "VEC3", 5126, 34962)
-                i = add_acc(np.ascontiguousarray(idx, np.uint32), "SCALAR", 5125, 34963)
+                # цвет: VEC4 unsigned short normalized (8 байт вместо 12, без потери в тёмных тонах)
+                c16 = np.empty((len(col), 4), np.uint16)
+                c16[:, :3] = np.round(np.clip(col, 0, 1) * 65535)
+                c16[:, 3] = 65535
+                c = add_acc(c16, "VEC4", 5123, 34962, normalized=True)
+                if len(pos) < 65536:
+                    i = add_acc(np.ascontiguousarray(idx, np.uint16), "SCALAR", 5123, 34963)
+                else:
+                    i = add_acc(np.ascontiguousarray(idx, np.uint32), "SCALAR", 5125, 34963)
                 plist.append(dict(attributes=dict(POSITION=p, NORMAL=n, COLOR_0=c), indices=i,
                                   material=mat_index[kind]))
             gl_meshes.append(dict(name=name, primitives=plist))

@@ -72,6 +72,7 @@ class Terrain:
         # для 3D-инструментов (tools/voxel): карты в полном разрешении, индекс [wy, x]
         self.raw_img = None
         self.raw_mat = None
+        self.pad = 0  # поля по бокам в raw_*: колонка = x + pad
         self.places = []  # (вид, x, wy, параметры) — дома и воронки
 
 
@@ -79,14 +80,18 @@ def _curve(Ys, base, amp1, per1, amp2, per2, phase):
     return base + amp1 * np.sin(Ys / per1 + phase) + amp2 * np.sin(Ys / per2 + phase * 1.7)
 
 
-def generate(theme, length, width=288, seed=1):
+def generate(theme, length, width=288, seed=1, pad=0):
+    """pad — поля по бокам (px, кратно 4) для 3D-инструментов: центральные width px
+    совпадают с картой игры, по краям — продолжение тех же шумов. Игра вызывает с pad=0."""
     rnd = random.Random(seed)
     T = Terrain(theme, length, width, seed)
-    Y, X = np.mgrid[0:length, 0:width]
+    T.pad = pad
+    W2 = width + 2 * pad
+    Y, X = np.mgrid[0:length, 0:W2]
     Yf = Y.astype(np.float32)
-    Xf = X.astype(np.float32)
-    img = np.zeros((length, width, 3), dtype=np.uint8)
-    mat = np.zeros((length, width), dtype=np.uint8)
+    Xf = X.astype(np.float32) - pad
+    img = np.zeros((length, W2, 3), dtype=np.uint8)
+    mat = np.zeros((length, W2), dtype=np.uint8)
     ys = np.arange(length, dtype=np.float32)
     stamps = []  # (surface, x, wy)
 
@@ -244,8 +249,8 @@ def generate(theme, length, width=288, seed=1):
             cross = np.where(np.abs(rx - T.river_x) < 6)[0]
             for wy in cross[::30]:
                 for yy in range(max(0, wy - 6), min(length, wy + 7)):
-                    x0 = int(rx[yy]) - 5
-                    img[yy, max(0, x0):min(width, x0 + 11)] = (110, 100, 86)
+                    x0 = int(rx[yy]) - 5 + pad
+                    img[yy, max(0, x0):min(W2, x0 + 11)] = (110, 100, 86)
     if theme in ("industrial", "steppe", "normandy", "desert"):
         rlx = _curve(ys, width * rnd.choice((0.2, 0.8)), 24, 300, 10, 97, rnd.random() * 6)
         T.rail_x = rlx
@@ -282,8 +287,8 @@ def generate(theme, length, width=288, seed=1):
     surf = pygame.surfarray.make_surface(np.ascontiguousarray(img.transpose(1, 0, 2)))
     for s, x, wy in stamps:
         sy = length - 1 - wy - s.get_height()
-        surf.blit(ground.shadow_of(s, 70), (x + 2, sy + 2))
-        surf.blit(s, (x, sy))
+        surf.blit(ground.shadow_of(s, 70), (x + pad + 2, sy + 2))
+        surf.blit(s, (x + pad, sy))
     T.surface = surf
     T.matmap = mat[::4, ::4].copy()
     return T

@@ -1,0 +1,123 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>html,body{margin:0;background:#000}</style>
+<script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/"}}</script>
+<script type="module">
+// Проверочный рендер миссии из чанков (как подгрузка в Godot: godot/scripts/mission_view.gd).
+// ?m=1-3&y=1500 — кадр боя на позиции прокрутки y (px от начала уровня)
+// ?m=1-3&overview=1 — вся миссия сверху (ортографическая камера), кадр W×H
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
+import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
+import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
+import {ShaderPass} from 'three/addons/postprocessing/ShaderPass.js';
+import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
+
+const Q = new URLSearchParams(location.search);
+const MID = Q.get('m') || '1-3', OVER = Q.get('overview') === '1';
+const W = +(Q.get('w') || 1110), H = +(Q.get('h') || 940);
+const PITCH = +(Q.get('pitch') || 38), DIST = +(Q.get('dist') || 290), FOV = +(Q.get('fov') || 40);
+const ALT = 44, AHEAD = 520, BEHIND = 160;   // как в mission_view.gd
+const base = `assets/missions/${MID}/`;
+const level = await (await fetch(base + 'level.json')).json();
+const SCROLL_Y = +(Q.get('y') || level.length * 0.4);
+
+const r = new THREE.WebGLRenderer({antialias: true, preserveDrawingBuffer: true});
+r.setSize(W, H); r.shadowMap.enabled = !OVER; r.shadowMap.type = THREE.PCFSoftShadowMap;
+r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 1.05;
+document.body.appendChild(r.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fb8c8);
+
+// пресеты времени суток (как TOD в mission_view.gd)
+const TOD = {
+  day: {sun: 0xffe2b8, e: 3.1, sky: 0xcfe0ff, gnd: 0x6a5a3a, amb: 1.05, dir: [-140, 220, 90]},
+  dawn: {sun: 0xffc890, e: 2.7, sky: 0xd8d0e8, gnd: 0x5a4a3a, amb: 0.95, dir: [-200, 150, -60]},
+  sunset: {sun: 0xffa868, e: 2.6, sky: 0xe0c8c8, gnd: 0x5a4030, amb: 0.9, dir: [210, 140, -40]},
+  night: {sun: 0x9fb4ff, e: 0.9, sky: 0x40507a, gnd: 0x101418, amb: 0.5, dir: [-80, 200, 60]},
+}[level.time] || null;
+const tod = TOD || {sun: 0xffe2b8, e: 3.1, sky: 0xcfe0ff, gnd: 0x6a5a3a, amb: 1.05, dir: [-140, 220, 90]};
+scene.add(new THREE.HemisphereLight(tod.sky, tod.gnd, tod.amb));
+const sun = new THREE.DirectionalLight(tod.sun, tod.e);
+sun.castShadow = true; sun.shadow.mapSize.set(4096, 4096); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.6;
+Object.assign(sun.shadow.camera, {left: -320, right: 320, top: 320, bottom: -320, near: 10, far: 1200});
+scene.add(sun, sun.target);
+
+let cam;
+const cy = -SCROLL_Y;                       // мир: z = −y
+if (OVER) {
+  const L = level.length, half = (level.field_w / 2 + level.pad);
+  cam = new THREE.OrthographicCamera(-L / 2, L / 2, half, -half, 1, 2000);
+  cam.position.set(0, 800, -L / 2); cam.up.set(-1, 0, 0); cam.lookAt(0, 0, -L / 2);
+  sun.position.set(-140, 220, -L / 2 + 90); sun.target.position.set(0, 0, -L / 2);
+} else {
+  cam = new THREE.PerspectiveCamera(FOV, W / H, 10, 2000);
+  const target = new THREE.Vector3(0, ALT * 0.6, cy);
+  const p = THREE.MathUtils.degToRad(PITCH);
+  cam.position.set(0, target.y + DIST * Math.cos(p), cy + DIST * Math.sin(p)); cam.lookAt(target);
+  sun.position.set(tod.dir[0], tod.dir[1], cy + tod.dir[2]); sun.target.position.set(0, 0, cy);
+}
+
+const loader = new GLTFLoader();
+const load = p => new Promise(res => loader.load(p, g => res(g.scene)));
+function prep(o) {
+  o.traverse(m => {
+    if (!m.isMesh) return;
+    m.castShadow = true; m.receiveShadow = true; m.material.vertexColors = true;
+    if (m.material.name === 'voxel_water') { m.material.transparent = true; m.material.opacity = 0.8; m.castShadow = false; }
+    if (m.material.name === 'voxel_glass') m.material.transparent = true;
+  });
+  return o;
+}
+// модели объектов: геометрия + материал первого меша
+const protos = {};
+async function proto(name) {
+  if (!protos[name]) protos[name] = load(`assets/props/${name}.glb`).then(s => {
+    let mesh; s.traverse(m => { if (m.isMesh && !mesh) mesh = m; });
+    mesh.material.vertexColors = true; return mesh;
+  });
+  return protos[name];
+}
+const dummy = new THREE.Object3D();
+async function loadChunk(c) {
+  const g = prep(await load(base + c.file));
+  g.traverse(m => { if (m.isMesh) m.castShadow = false; });
+  scene.add(g);
+  const by = {};
+  for (const p of c.props) (by[p[0]] ||= []).push(p);
+  for (const [name, list] of Object.entries(by)) {
+    const pm = await proto(name);
+    const im = new THREE.InstancedMesh(pm.geometry, pm.material, list.length);
+    list.forEach((p, i) => {
+      dummy.position.set(p[1], p[3], -p[2]); dummy.rotation.set(0, THREE.MathUtils.degToRad(p[4]), 0);
+      dummy.scale.setScalar(p[5]); dummy.updateMatrix(); im.setMatrixAt(i, dummy.matrix);
+    });
+    im.castShadow = !OVER; im.receiveShadow = true; scene.add(im);
+  }
+}
+const lo = OVER ? -1e9 : SCROLL_Y - BEHIND, hi = OVER ? 1e9 : SCROLL_Y + AHEAD;
+const wanted = level.chunks.filter(c => c.y1 > lo && c.y0 < hi);
+await Promise.all(wanted.map(loadChunk));
+
+if (!OVER) {
+  const spit = await load('assets/planes/spitfire.glb'), bf = await load('assets/planes/bf109.glb');
+  const pl = prep(spit.clone(true)); pl.position.set(4, ALT + 6, cy + 66); pl.scale.setScalar(1.3); pl.rotation.z = -0.1; scene.add(pl);
+  [[-70, -60, 0.2], [-16, -84, 0], [44, -72, -0.2]].forEach(([x, z, b]) => {
+    const e = prep(bf.clone(true)); e.position.set(x, ALT + 10, cy + z); e.rotation.set(0.12, Math.PI, b); e.scale.setScalar(1.3); scene.add(e);
+  });
+}
+const comp = new EffectComposer(r);
+comp.addPass(new RenderPass(scene, cam));
+if (!OVER) comp.addPass(new UnrealBloomPass(new THREE.Vector2(W, H), 0.5, 0.5, 0.92));
+comp.addPass(new ShaderPass({
+  uniforms: {tDiffuse: {value: null}},
+  vertexShader: 'varying vec2 vUv; void main(){vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv; void main(){ vec4 c=texture2D(tDiffuse,vUv);
+    float l=dot(c.rgb,vec3(0.299,0.587,0.114)); c.rgb=mix(vec3(l),c.rgb,1.2)*vec3(1.05,1.0,0.93); gl_FragColor=c; }`}));
+comp.addPass(new OutputPass());
+comp.render();
+const info = r.info.render;
+console.log(`chunks ${wanted.length}/${level.chunks.length} triangles ${info.triangles} calls ${info.calls}`);
+window.done = true;
+</script>

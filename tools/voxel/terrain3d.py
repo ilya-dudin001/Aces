@@ -1,262 +1,438 @@
-"""Воксельная местность из генератора уровней игры (aces/gfx/terrain.py).
+"""Воксельная местность миссии из генератора уровней игры (aces/gfx/terrain.py).
 
-Берём те же карты, что у 2D-версии: цвет и материалы в полном разрешении,
-русла, дороги, места домов и воронок. Одна колонна вокселей = 2×2 px
-(воксель местности — 2 мировые единицы). Сверху колонны — цвет поверхности,
-ниже — грунт, поэтому уступы рельефа показывают землю, как на референсе.
+Карта строится тем же генератором и с тем же сидом, что в игре, но с полями
+по бокам (pad): центральные 288 px совпадают с картой игры байт в байт,
+а края нужны наклонной камере. Одна колонна вокселей — 2×2 px.
+
+Мировые координаты (как в бою, 1 ед. = 1 px): x — от центра поля (−144…144
+— игровое поле), y — вперёд по полёту (wy игры), z — вверх. В glTF/Godot:
+(x, z, −y).
+
+Миссия режется на полосы-чанки по CHUNK_PX вдоль полёта; к каждой — список
+объектов. Всё описывается в level.json (см. bake_mission).
 """
+import json
 import math
-import random
+import os
 import zlib
 
 import numpy as np
 
 from aces import campaign_data as C
+from aces.config import H, FIELD_W
 from aces.game import levelgen
 from aces.gfx import terrain as TR
-from aces.config import H, FIELD_W
 
 from . import gltf, mesher
 from .vox import Grid, Palette, WATER
 
-TV = 2.0                 # размер вокселя местности
-WIN_W, WIN_L = 416, 512  # окно в пикселях карты: поле 288 px + поля по бокам под перспективу
-GROUND = 3               # высота земли в вокселях
+TV = 2.0             # размер вокселя местности
+PAD = 64             # поля по бокам, px (кратно 4 — дизеринг совпадает с игрой)
+CHUNK_PX = 128       # длина чанка вдоль полёта, px
+GROUND = 3           # высота земли в вокселях
 DIRT = [(118, 90, 60), (104, 80, 54)]
-WATER_COL = (46, 98, 150)
+WATER_COLS = [(46, 98, 150), (70, 134, 182), (120, 170, 200)]
 BED_COL = (76, 92, 74)
+BANK_COL = (150, 136, 96)
+CRATER_IN, CRATER_RIM = (66, 54, 42), (124, 100, 70)
+FOREST_TINT = np.array((46, 70, 34), np.float32)
+PALETTE_SIZE = 28
+FIELD_THEMES = ("normandy", "steppe", "channel")
+
+# модели для наземных целей игры (World.gspawns): вид → (модель, масштаб, доп. модель)
+GROUND_MODELS = {
+    "tank": ("panzer4", 1.0, None), "tiger": ("panzer4", 1.25, None),
+    "truck": ("truck", 1.0, None), "halftrack": ("halftrack", 1.0, None),
+    "flak": ("flak38", 1.0, "sandbags"), "radar": ("radar", 1.0, None),
+    "bunker": ("bunker", 1.0, None),
+}
 
 
-def mission_terrain(mid, width=WIN_W):
-    """Местность миссии с тем же сидом, что в игре. Ширина больше игрового поля (FIELD_W):
-    наклонной камере нужны поля по бокам."""
-    m = C.MISSION_BY_ID[mid]
-    seed = (zlib.crc32(m["id"].encode()) & 0xFFFF) * 7919 + 13
-    length = int(m["duration"] * levelgen.SCROLL) + H + 2600
-    return TR.generate(m["theme"], length, max(width, FIELD_W), seed=seed), seed
+# ------------------------------------------------------------------
+# ДАННЫЕ ИГРЫ
+# ------------------------------------------------------------------
+def mission_seed(m):
+    return (zlib.crc32(m["id"].encode()) & 0xFFFF) * 7919 + 13
 
 
-def pick_window(T):
-    """Кусок длиной WIN_L с деревней, рекой, лесом и мостом — как на референсе."""
-    best, best_wy = -1e9, 0
-    houses = [p for p in T.places if p[0] == "house"]
-    for wy0 in range(200, T.raw_mat.shape[0] - WIN_L - 200, 16):
-        win = T.raw_mat[wy0:wy0 + WIN_L]
-        water = (win == TR.MAT_WATER).mean()
-        forest = (win == TR.MAT_FOREST).mean()
-        # в кадре — средняя часть куска (0.3…0.72 длины): деревня и мост должны попасть туда
-        a, b = wy0 + int(WIN_L * 0.3), wy0 + int(WIN_L * 0.72)
-        nh = sum(1 for p in houses if a < p[2] < b and 60 < p[1] < WIN_W - 60)
-        cross = 0
-        if T.river_x is not None and T.road_x is not None:
-            d = np.abs(T.road_x[a:b] - T.river_x[a:b])
-            cross = 1 if (d < 5).any() else 0
-        score = min(nh, 6) * 2 + cross * 5 - abs(water - 0.1) * 30 - abs(forest - 0.25) * 12
-        if score > best:
-            best, best_wy = score, wy0
-    return best_wy
+def mission_length(m):
+    return int(m["duration"] * levelgen.SCROLL) + H + 2600
 
 
-def _hedges(seed, wy0):
-    """Маска живых изгородей (та же формула, что в terrain._fields)."""
-    Y, X = np.mgrid[wy0:wy0 + WIN_L, 0:WIN_W].astype(np.float32)
-    wx = X + 10 * np.sin(Y / 90 + seed)
-    px = wx / 52.0
-    py = Y / 38.0 + 0.3 * np.sin(X / 70)
-    fx, fy = px - np.floor(px), py - np.floor(py)
-    return (fx < 0.05) | (fy < 0.06)
+def game_world(m):
+    """Настоящий World игры (без окна): расстановка наземных целей и волны — как в бою."""
+    import pygame
+    from aces import assets, font
+    from aces.game.loadout import Loadout
+    from aces.game.world import World
+    from aces.save import Save
+    if not pygame.get_init():
+        pygame.init()
+    if pygame.display.get_surface() is None:
+        pygame.display.set_mode((8, 8))
+    if not assets.player:
+        font.init()
+        assets.load()
+    import tempfile
+    sv = Save(os.path.join(tempfile.mkdtemp(), "s.json"))
+    return World(m, Loadout(sv, "spitfire"), 1)
 
 
-def _q(c, step=6):
-    return tuple(int(round(v / step) * step) for v in c)
+def _kmeans(samples, k, iters=12, seed=1):
+    rng = np.random.default_rng(seed)
+    cent = samples[rng.choice(len(samples), k, replace=False)].astype(np.float32)
+    for _ in range(iters):
+        d = ((samples[:, None, :] - cent[None, :, :]) ** 2).sum(-1)
+        lab = d.argmin(1)
+        for c in range(k):
+            sel = samples[lab == c]
+            if len(sel):
+                cent[c] = sel.mean(0)
+    return cent
 
 
-def build(T, seed, wy0):
-    """Возвращает (grid местности, список размещений [(модель, x, y, z, yaw, scale)])."""
-    rnd = random.Random(seed + wy0)
-    img = T.raw_img[wy0:wy0 + WIN_L].astype(np.float32)
-    mat = T.raw_mat[wy0:wy0 + WIN_L]
-    nx, ny = WIN_W // 2, WIN_L // 2
-    col = img.reshape(ny, 2, nx, 2, 3).mean((1, 3)).transpose(1, 0, 2)        # [i, j]
-    m4 = mat.reshape(ny, 2, nx, 2)
-    water = ((m4 == TR.MAT_WATER).sum((1, 3)) >= 2).T
-    forest = ((m4 == TR.MAT_FOREST).sum((1, 3)) >= 2).T
-    road = ((m4 == TR.MAT_ROAD).sum((1, 3)) >= 2).T
-    near_w = np.zeros_like(water)
-    for di in (-1, 0, 1):
-        for dj in (-1, 0, 1):
-            near_w |= np.roll(np.roll(water, di, 0), dj, 1)
-    bank = near_w & ~water
-    r, g, b = col[..., 0], col[..., 1], col[..., 2]
-    wheat = (r > 140) & (g > 125) & (b < 112) & (r > g) & ~forest & ~road & ~water & ~bank
-    hill = np.zeros((nx, ny), dtype=np.int32)
-    for i in range(nx):
-        for j in range(ny):
-            hill[i, j] = 1 if TR.vnoise(i / 22.0, (j + wy0 / 2) / 22.0, seed + 77) > 0.7 else 0
-    # ряды посевов: направление — по номеру поля, как в terrain._fields
-    I, J = np.mgrid[0:nx, 0:ny].astype(np.float32)
-    PX, WY = I * 2 + 1, J * 2 + 1 + wy0
-    fpx = (PX + 10 * np.sin(WY / 90 + seed)) / 52.0
-    fpy = WY / 38.0 + 0.3 * np.sin(PX / 70)
-    pid = TR._hash(np.floor(fpx).astype(np.int64), np.floor(fpy).astype(np.int64), seed + 7)
-    rows = np.where(pid > 0.5, J, I).astype(np.int32) % 2 == 0
-    field = ~forest & ~road & ~water & ~bank
-    top = np.full((nx, ny), GROUND, dtype=np.int32) + hill
-    top[bank] = GROUND - 1
-    top[water] = 1
-    top[wheat & rows] += 1
-    col[field & ~wheat & rows] *= 0.9
-    col[wheat & ~rows] *= 0.86
+def _nearest(cols, pal):
+    """Индекс ближайшего цвета палитры для массива (..., 3), по кускам."""
+    flat = cols.reshape(-1, 3)
+    out = np.empty(len(flat), np.int32)
+    for a in range(0, len(flat), 65536):
+        d = ((flat[a:a + 65536, None, :] - pal[None, :, :]) ** 2).sum(-1)
+        out[a:a + 65536] = d.argmin(1)
+    return out.reshape(cols.shape[:-1])
 
-    # воронки
-    craters = []
-    for kind, x, wy, size in T.places:
-        if kind != "crater" or not (wy0 + 8 < wy < wy0 + WIN_L - 8):
-            continue
-        ci, cj = x / 2, (wy - wy0) / 2
-        rc = max(1.5, size / 4)
-        craters.append((ci, cj, rc))
-        for i in range(int(ci - rc - 1), int(ci + rc + 2)):
-            for j in range(int(cj - rc - 1), int(cj + rc + 2)):
-                if 0 <= i < nx and 0 <= j < ny and not water[i, j]:
+
+# ------------------------------------------------------------------
+# КАРТА МИССИИ
+# ------------------------------------------------------------------
+class MissionMap:
+    def __init__(self, mid, world=None):
+        self.m = m = C.MISSION_BY_ID[mid]
+        self.seed = seed = mission_seed(m)
+        self.length = mission_length(m)
+        self.T = T = TR.generate(m["theme"], self.length, FIELD_W, seed=seed, pad=PAD)
+        self.world = world
+        nrows = self.length // 2
+        self.ncols = ncols = (FIELD_W + 2 * PAD) // 2
+        self.nrows = nrows
+        img = T.raw_img[:nrows * 2].astype(np.float32)
+        mat = T.raw_mat[:nrows * 2]
+        # [i = колонка, j = ряд]
+        col = img.reshape(nrows, 2, ncols, 2, 3).mean((1, 3)).transpose(1, 0, 2)
+        m4 = mat.reshape(nrows, 2, ncols, 2)
+        cnt = lambda k: (m4 == k).sum((1, 3)).T  # noqa: E731
+        water = cnt(TR.MAT_WATER) >= 2
+        forest = cnt(TR.MAT_FOREST) >= 2
+        road = cnt(TR.MAT_ROAD) >= 2
+        wp = np.pad(water, 1)
+        near_w = np.zeros_like(water)
+        for di in (0, 1, 2):
+            for dj in (0, 1, 2):
+                near_w |= wp[di:di + ncols, dj:dj + nrows]
+        bank = near_w & ~water
+        r, g, b = col[..., 0], col[..., 1], col[..., 2]
+        wheat = (r > 140) & (g > 125) & (b < 112) & (r > g) & ~forest & ~road & ~water & ~bank
+        if m["theme"] not in FIELD_THEMES:
+            wheat[:] = False          # ряды посевов — только там, где генератор рисует поля
+        I, J = np.mgrid[0:ncols, 0:nrows].astype(np.float32)
+        PX, WY = I * 2 + 1 - PAD, J * 2 + 1       # центр колонны в координатах игры
+        fpx = (PX + 10 * np.sin(WY / 90 + seed)) / 52.0
+        fpy = WY / 38.0 + 0.3 * np.sin(PX / 70)
+        pid = TR._hash(np.floor(fpx).astype(np.int64), np.floor(fpy).astype(np.int64), seed + 7)
+        rows = (np.where(pid > 0.5, J, I).astype(np.int32) % 2) == 0
+        field = ~forest & ~road & ~water & ~bank
+        if m["theme"] not in FIELD_THEMES:
+            field[:] = False
+        hill = (TR.vnoise(I / 22.0, J / 22.0, seed + 77) > 0.7).astype(np.int32)
+        top = np.full((ncols, nrows), GROUND, np.int32) + hill
+        top[bank] = GROUND - 1
+        top[water] = 1
+        top[wheat & rows] += 1
+        col[field & ~wheat & rows] *= 0.9
+        col[wheat & ~rows] *= 0.86
+        col[forest] = col[forest] * 0.6 + FOREST_TINT * 0.4
+        # дизеринг 2D-карты даёт шахматку цветов — сглаживаем 3×3, иначе грани не сливаются
+        cp = np.pad(col, ((1, 1), (1, 1), (0, 0)), mode="edge")
+        blur = sum(cp[di:di + ncols, dj:dj + nrows] for di in range(3) for dj in range(3)) / 9.0
+        keep_sharp = road | water | bank
+        col = np.where(keep_sharp[..., None], col, blur)
+        # палитра темы: k-means по цветам суши
+        land = ~water & ~bank
+        smp = col[land]
+        rng = np.random.default_rng(seed)
+        smp = smp[rng.choice(len(smp), min(30000, len(smp)), replace=False)]
+        self.pal_rgb = _kmeans(smp, PALETTE_SIZE, seed=seed)
+        cidx = _nearest(col, self.pal_rgb)
+        # спеццвета идут после палитры
+        n0 = PALETTE_SIZE
+        self.special = {"bank": n0, "crater_in": n0 + 1, "crater_rim": n0 + 2}
+        cidx[bank] = self.special["bank"]
+        # воронки
+        for kind, x, wy, size in T.places:
+            if kind != "crater":
+                continue
+            ci, cj = (x + PAD) / 2, wy / 2
+            rc = max(1.5, size / 4)
+            i0, i1 = max(0, int(ci - rc - 1)), min(ncols, int(ci + rc + 2))
+            j0, j1 = max(0, int(cj - rc - 1)), min(nrows, int(cj + rc + 2))
+            for i in range(i0, i1):
+                for j in range(j0, j1):
+                    if water[i, j]:
+                        continue
                     d = math.hypot(i + 0.5 - ci, j + 0.5 - cj) / rc
                     if d < 0.65:
                         top[i, j] = max(1, top[i, j] - 1)
-                        col[i, j] = (66, 54, 42)
+                        cidx[i, j] = self.special["crater_in"]
                     elif d < 1.0:
-                        col[i, j] = (124, 100, 70)
+                        cidx[i, j] = self.special["crater_rim"]
+        self.top, self.cidx = top, cidx
+        self.water, self.forest, self.road, self.bank, self.wheat, self.near_w = water, forest, road, bank, wheat, near_w
+        ripple = TR.vnoise(I / 2.5, J / 1.2, seed + 5)
+        self.ripple = np.where(ripple < 0.45, 0, np.where(ripple < 0.8, 1, 2))
+        self._build_palette()
 
-    nz = int(top.max()) + 1
-    grid = Grid(nx, ny, nz, TV, (-WIN_W / 2, -WIN_L / 2, 0.0), Palette())
-    pal = grid.pal
-    dirt = [pal.get(c) for c in DIRT]
-    bed = pal.get(BED_COL)
-    wat = [pal.get(c, WATER) for c in (WATER_COL, (70, 134, 182), (120, 170, 200))]
-    for i in range(nx):
-        for j in range(ny):
-            t = top[i, j]
-            if water[i, j]:
-                grid.v[i, j, 0] = bed
-                ripple = TR.vnoise(i / 2.5, (j + wy0 / 2) / 1.2, seed + 5)
-                grid.v[i, j, 1] = wat[0 if ripple < 0.45 else (1 if ripple < 0.8 else 2)]
+    def _build_palette(self):
+        p = Palette()
+        self.pidx = np.array([p.get(tuple(int(v) for v in c)) for c in self.pal_rgb]
+                             + [p.get(BANK_COL), p.get(CRATER_IN), p.get(CRATER_RIM)], np.int32)
+        self.dirt = [p.get(c) for c in DIRT]
+        self.bed = p.get(BED_COL)
+        self.wat = np.array([p.get(c, WATER) for c in WATER_COLS], np.int32)
+        self.palette = p
+
+    # --- геометрия чанка ---
+    def chunk_grid(self, j0, j1):
+        """Сетка рядов [j0, j1) с каёмкой по одному ряду с каждой стороны."""
+        a, b = max(0, j0 - 1), min(self.nrows, j1 + 1)
+        top = self.top[:, a:b]
+        nz = int(top.max()) + 1
+        z = np.arange(nz)[None, None, :]
+        t = top[..., None]
+        surf = self.pidx[self.cidx[:, a:b]][..., None]
+        dirt = np.where(z < t - 2, self.dirt[1], self.dirt[0])
+        v = np.where(z < t - 1, dirt, np.where(z == t - 1, surf, 0)).astype(np.int32)
+        w = self.water[:, a:b]
+        v[w, :] = 0
+        v[w, 0] = self.bed
+        v[..., 1][w] = self.wat[self.ripple[:, a:b][w]]
+        g = Grid(1, 1, 1, TV, (-(FIELD_W / 2 + PAD), (a - j0) * TV, 0.0), self.palette)
+        g.v = v
+        core = (slice(None), slice(j0 - a, j0 - a + (j1 - j0)), slice(None))
+        return g, core
+
+    # --- расстановка ---
+    def placements(self):
+        """[(модель, x, y, z, yaw, масштаб)] в мировых координатах для всей миссии."""
+        T = self.T
+        out = []
+        occ = self.water | self.road
+        ncols, nrows = self.ncols, self.nrows
+
+        def cell(px, wy):
+            return int((px + PAD) // 2), int(wy // 2)
+
+        def gz(px, wy):
+            i, j = cell(px, wy)
+            if 0 <= i < ncols and 0 <= j < nrows:
+                return float(self.top[i, j] * TV)
+            return GROUND * TV
+
+        def mark(px, wy, rad):
+            i, j = cell(px, wy)
+            r = int(rad / 2) + 1
+            occ[max(0, i - r):i + r + 1, max(0, j - r):j + r + 1] = True
+
+        def free(px, wy, rad):
+            i, j = cell(px, wy)
+            r = int(rad / 2) + 1
+            if not (r <= i < ncols - r and r <= j < nrows - r):
+                return False
+            return not occ[i - r:i + r + 1, j - r:j + r + 1].any()
+
+        def curve_yaw(curve, wy):
+            k = int(min(max(wy, 1), len(curve) - 2))
+            return -math.degrees(math.atan2(curve[k + 1] - curve[k - 1], 2.0))
+
+        def add(name, px, wy, z, yaw, s=1.0):
+            out.append((name, px - FIELD_W / 2, float(wy), z, yaw, s))
+
+        # мосты: дорога и железная дорога через реку
+        if T.river_x is not None:
+            for curve in (T.road_x, T.rail_x):
+                if curve is None:
+                    continue
+                d = np.abs(curve - T.river_x)
+                wy = 0
+                while wy < len(d) - 10:
+                    if d[wy] < 6:
+                        seg = wy + int(np.argmin(d[wy:wy + 40]))
+                        add("bridge", float(curve[seg]), seg, 0.0, curve_yaw(curve, seg))
+                        mark(float(curve[seg]), seg, 14)
+                        wy += 60
+                    else:
+                        wy += 1
+        # наземные цели игры
+        if self.world is not None:
+            gs = list(self.world.gspawns)
+            for wy, kind, p in gs:
+                mdl = GROUND_MODELS.get(kind)
+                if mdl is None or "x" not in p:
+                    continue
+                px = float(p["x"])
+                if p.get("follow") == "road" and T.road_x is not None:
+                    yaw = curve_yaw(T.road_x, wy) + (180 if p.get("speed", 0) < 0 else 0)
+                elif p.get("follow") == "rail" and T.rail_x is not None:
+                    yaw = curve_yaw(T.rail_x, wy) + (180 if p.get("speed", 0) < 0 else 0)
+                else:
+                    yaw = -float(p.get("angle", 180))
+                name, s, extra = mdl
+                z = gz(px, wy)
+                if extra:
+                    add(extra, px, wy, z, 0.0)
+                    add(name, px, wy, z + 0.5, yaw, s)
+                else:
+                    add(name, px, wy, z, yaw, s)
+                mark(px, wy, 16 if kind in ("flak", "radar", "bunker") else 8)
+        # дома; в центре каждой крупной деревни — церковь
+        houses = [(x, wy, s) for kind, x, wy, s in T.places if kind == "house"]
+        villages = []
+        for h in sorted(houses, key=lambda h: h[1]):
+            if villages and h[1] - villages[-1][-1][1] < 120:
+                villages[-1].append(h)
+            else:
+                villages.append([h])
+        for vil in villages:
+            cx = sum(h[0] for h in vil) / len(vil)
+            cy = sum(h[1] for h in vil) / len(vil)
+            centre = min(vil, key=lambda h: (h[0] - cx) ** 2 + (h[1] - cy) ** 2)
+            for x, wy, s in vil:
+                church = len(vil) >= 4 and (x, wy, s) == centre
+                rad = 22 if church else 14
+                i, j = cell(x, wy)
+                if not (4 <= i < ncols - 4 and 4 <= j < nrows - 4) or self.near_w[i - 4:i + 5, j - 4:j + 5].any() \
+                        or self.road[i - 2:i + 3, j - 2:j + 3].any() or not free(x, wy, rad - 6):
+                    continue
+                name = "church" if church else ("barn" if s % 7 == 0 else f"house_{s % 6}")
+                yaw = curve_yaw(T.road_x, wy) + (90 if s % 3 == 0 else 0) if T.road_x is not None else 0.0
+                add(name, x, wy, gz(x, wy), yaw)
+                mark(x, wy, rad)
+        # деревья: лес и живые изгороди — дрожащая сетка с шагом 4 px
+        hedge_px = self._hedges()
+        nrng = np.random.default_rng(self.seed + 3)
+        ys, xs = np.mgrid[2:self.length - 2:4, -PAD + 2:FIELD_W + PAD - 2:4].astype(np.float32)
+        xs += nrng.uniform(-1.6, 1.6, xs.shape)
+        ys += nrng.uniform(-1.6, 1.6, ys.shape)
+        roll = nrng.random(xs.shape)
+        pick = nrng.integers(0, 1 << 30, xs.shape)
+        for k in np.ndindex(xs.shape):
+            px, wy = float(xs[k]), float(ys[k])
+            i, j = cell(px, wy)
+            if not (0 <= i < ncols and 0 <= j < nrows) or occ[i, j]:
                 continue
-            grid.v[i, j, :t - 1] = dirt[(i + j) % 2]
-            c = col[i, j]
-            if forest[i, j]:
-                c = (c * 0.6 + np.array((46, 70, 34)) * 0.4)
-            if bank[i, j]:
-                c = (150, 136, 96)
-            grid.v[i, j, t - 1] = pal.get(_q(c))
+            rr, pk = roll[k], int(pick[k])
+            if self.forest[i, j]:
+                if rr < 0.34:
+                    name = f"tree_dark_{pk % 4}" if pk % 5 < 3 else f"tree_{pk % 6}"
+                    add(name, px, wy, gz(px, wy), (pk % 360) * 1.0, 0.6 + (pk % 26) / 100)
+            elif hedge_px[min(int(wy), self.length - 1), min(int(px) + PAD, FIELD_W + 2 * PAD - 1)] \
+                    and not self.wheat[i, j] and rr < 0.45:
+                name = f"tree_{pk % 6}" if pk % 5 < 3 else f"bush_{pk % 3}"
+                add(name, px, wy, gz(px, wy), (pk % 360) * 1.0, 0.5 + (pk % 26) / 100)
+        return out
 
-    # --- размещения ---
-    places = []
-    occupied = np.zeros((nx, ny), dtype=bool)
-    occupied |= water | road
-
-    def wpos(px, wy):
-        return px - WIN_W / 2, wy - wy0 - WIN_L / 2
-
-    def ground_z(px, wy):
-        i, j = int(px // 2), int((wy - wy0) // 2)
-        if 0 <= i < nx and 0 <= j < ny:
-            return float(top[i, j] * TV)
-        return GROUND * TV
-
-    def road_yaw(wy):
-        k = int(min(max(wy, 1), len(T.road_x) - 2))
-        dx = T.road_x[k + 1] - T.road_x[k - 1]
-        return -math.degrees(math.atan2(dx, 2.0))
-
-    def mark(px, wy, rad):
-        i, j = int(px // 2), int((wy - wy0) // 2)
-        r2 = int(rad / 2) + 1
-        occupied[max(0, i - r2):i + r2 + 1, max(0, j - r2):j + r2 + 1] = True
-
-    # мост там, где дорога пересекает реку
-    if T.river_x is not None:
-        d = np.abs(T.road_x[wy0 + 30:wy0 + WIN_L - 30] - T.river_x[wy0 + 30:wy0 + WIN_L - 30])
-        k = int(np.argmin(d))
-        if d[k] < 6:
-            wy = wy0 + 30 + k
-            px = float(T.road_x[wy])
-            places.append(("bridge", *wpos(px, wy), 0.0, road_yaw(wy), 1.0))
-    # дома, церковь в центре самой крупной деревни
-    houses = [(x, wy, s) for kind, x, wy, s in T.places if kind == "house" and wy0 + 10 < wy < wy0 + WIN_L - 10]
-    if houses:
-        cx = sum(h[0] for h in houses) / len(houses)
-        cy = sum(h[1] for h in houses) / len(houses)
-        ci = min(range(len(houses)), key=lambda n: (houses[n][0] - cx) ** 2 + (houses[n][1] - cy) ** 2)
-    for n, (x, wy, s) in enumerate(houses):
-        i, j = int(x // 2), int((wy - wy0) // 2)
-        if not (4 <= i < nx - 4 and 4 <= j < ny - 4) or near_w[i - 4:i + 5, j - 4:j + 5].any() \
-                or road[i - 2:i + 3, j - 2:j + 3].any():
-            continue
-        name = "church" if (n == ci and len(houses) >= 4) else ("barn" if s % 7 == 0 else f"house_{s % 6}")
-        yaw = road_yaw(wy) + (90 if s % 3 == 0 else 0)
-        places.append((name, *wpos(x, wy), ground_z(x, wy), yaw, 1.0))
-        mark(x, wy, 14 if name != "church" else 22)
-    # постановка как на референсе: колонна танков, две зенитки, радар
-    for n, f in enumerate((0.44, 0.48, 0.52)):
-        wy = int(wy0 + WIN_L * f)
-        px = float(T.road_x[wy])
-        places.append(("panzer4", *wpos(px, wy), ground_z(px, wy), road_yaw(wy) + 180, 1.0))
-    for f, side in ((0.42, -1), (0.47, 1)):
-        wy = int(wy0 + WIN_L * f)
-        for off in range(30, 90, 4):
-            px = float(T.road_x[wy]) + side * off
-            i, j = int(px // 2), int((wy - wy0) // 2)
-            if 6 <= i < nx - 6 and not occupied[max(0, i - 4):i + 5, max(0, j - 4):j + 5].any():
-                places.append(("sandbags", *wpos(px, wy), ground_z(px, wy), 0.0, 1.0))
-                places.append(("flak38", *wpos(px, wy), ground_z(px, wy) + 0.5, side * 30.0, 1.0))
-                mark(px, wy, 16)
-                break
-    for f in (0.63, 0.6, 0.66, 0.57):
-        wy = int(wy0 + WIN_L * f)
-        done = False
-        for px in range(int(WIN_W * 0.68), int(WIN_W * 0.3), -6):
-            i, j = int(px // 2), int((wy - wy0) // 2)
-            if not occupied[max(0, i - 7):i + 8, max(0, j - 7):j + 8].any():
-                places.append(("radar", *wpos(px, wy), ground_z(px, wy), 200.0, 1.0))
-                done = True
-                break
-        if done:
-            break
-    # деревья: лес и изгороди
-    hedge = _hedges(seed, wy0)
-    for wy in range(wy0 + 2, wy0 + WIN_L - 2, 4):
-        for x in range(2, WIN_W - 2, 4):
-            jx = x + rnd.uniform(-1.6, 1.6)
-            jy = wy + rnd.uniform(-1.6, 1.6)
-            i, j = int(jx // 2), int((jy - wy0) // 2)
-            if not (0 <= i < nx and 0 <= j < ny) or occupied[i, j]:
-                continue
-            in_forest = forest[i, j]
-            in_hedge = hedge[int(jy - wy0), int(jx)] and not wheat[i, j]
-            if in_forest and rnd.random() < 0.34:
-                places.append((f"tree_dark_{rnd.randrange(4)}" if rnd.random() < 0.6 else f"tree_{rnd.randrange(6)}",
-                               *wpos(jx, jy), ground_z(jx, jy), rnd.uniform(0, 360), rnd.uniform(0.6, 0.85)))
-                mark(jx, jy, 5)
-            elif in_hedge and rnd.random() < 0.45:
-                nm = f"tree_{rnd.randrange(6)}" if rnd.random() < 0.6 else f"bush_{rnd.randrange(3)}"
-                places.append((nm, *wpos(jx, jy), ground_z(jx, jy), rnd.uniform(0, 360), rnd.uniform(0.5, 0.75)))
-                mark(jx, jy, 4)
-    return grid, places
+    def _hedges(self):
+        seed = self.seed
+        Y, X = np.mgrid[0:self.length, 0:FIELD_W + 2 * PAD].astype(np.float32)
+        X -= PAD
+        wx = X + 10 * np.sin(Y / 90 + seed)
+        px = wx / 52.0
+        py = Y / 38.0 + 0.3 * np.sin(X / 70)
+        fx, fy = px - np.floor(px), py - np.floor(py)
+        return (fx < 0.05) | (fy < 0.06)
 
 
-def bake_normandy_test(path, mid="1-3"):
-    T, seed = mission_terrain(mid)
-    wy0 = pick_window(T)
-    grid, places = build(T, seed, wy0)
+# ------------------------------------------------------------------
+# ЭКСПОРТ
+# ------------------------------------------------------------------
+def _prop_meshes(sc, names):
+    from .bake import PROP_MODELS
+    ids = {}
+    for name in names:
+        ids[name] = sc.add_mesh(name, mesher.build_all(PROP_MODELS[name]()))
+    return ids
+
+
+def bake_mission(mid, out_dir, log=print):
+    """Миссия целиком: чанки местности + level.json.
+
+    level.json:
+      mission, theme, time, weather, length (px), field_w, pad, voxel, scroll (px/с), chunk_px,
+      chunks: [{file, y0, y1, props: [[модель, x, y, z, yaw, масштаб], ...]}],
+      ground: [[wy, вид, x, параметры]] — наземные цели игры (World.gspawns),
+      air: [[время, вид, формация]] — волны (World.waves).
+    Модели объектов — props/<модель>.glb (общие для всех миссий).
+    """
+    import time
+    t0 = time.time()
+    m = C.MISSION_BY_ID[mid]
+    world = game_world(m)
+    mm = MissionMap(mid, world)
+    t1 = time.time()
+    places = mm.placements()
+    t2 = time.time()
+    os.makedirs(out_dir, exist_ok=True)
+    rows = CHUNK_PX // 2
+    chunks = []
+    total = 0
+    for n, j0 in enumerate(range(0, mm.nrows, rows)):
+        j1 = min(mm.nrows, j0 + rows)
+        g, core = mm.chunk_grid(j0, j1)
+        sc = gltf.Scene()
+        y0 = j0 * TV
+        sc.add_node(f"Chunk_{n:03d}", sc.add_mesh("Terrain", mesher.build_all(g, core)),
+                    translation=(0.0, 0.0, -y0))
+        fn = f"chunk_{n:03d}.glb"
+        total += sc.write(os.path.join(out_dir, fn))
+        y1 = j1 * TV
+        own = [[p[0], round(p[1], 2), round(p[2], 2), round(p[3], 2), round(p[4], 1), round(p[5], 2)]
+               for p in places if y0 <= p[2] < y1]
+        chunks.append(dict(file=fn, y0=y0, y1=y1, props=own))
+    t3 = time.time()
+    ground = [[wy, kind, round(float(p.get("x", 0)) - FIELD_W / 2, 2),
+               {k: v for k, v in p.items() if k != "x" and isinstance(v, (int, float, str, bool))}]
+              for wy, kind, p in world.gspawns]
+    air = [[round(t, 2), eid, form] for t, eid, form, _ in world.waves]
+    level = dict(mission=mid, name=m["name"], theme=m["theme"], time=m.get("time", "day"),
+                 weather=m.get("weather", "clear"), length=mm.length, field_w=FIELD_W, pad=PAD, voxel=TV,
+                 scroll=levelgen.SCROLL, chunk_px=CHUNK_PX, duration=m["duration"],
+                 chunks=chunks, ground=ground, air=air,
+                 models=sorted({p[0] for p in places}))
+    with open(os.path.join(out_dir, "level.json"), "w", encoding="utf-8") as f:
+        json.dump(level, f, ensure_ascii=False, separators=(",", ":"))
+    log(f"миссия {mid}: {len(chunks)} чанков, {total / 1e6:.1f} МБ, объектов {len(places)}, "
+        f"целей {len(ground)}; карта {t1 - t0:.1f} с, расстановка {t2 - t1:.1f} с, меши {t3 - t2:.1f} с")
+    return level
+
+
+def bake_normandy_test(path, mid="1-3", y_center=None):
+    """Один кусок миссии одним .glb (для сцены style_test): ряды вокруг y_center + объекты."""
+    m = C.MISSION_BY_ID[mid]
+    world = game_world(m)
+    mm = MissionMap(mid, world)
+    places = mm.placements()
+    if y_center is None:
+        y_center = 2912.0
+    j0 = int((y_center - 256) // 2)
+    j1 = j0 + 256
+    g, core = mm.chunk_grid(j0, j1)
     sc = gltf.Scene()
     root = sc.add_node("NormandyTest")
-    sc.add_node("Terrain", sc.add_mesh("Terrain", mesher.build_all(grid)), parent=root)
-    from .bake import PROP_MODELS
-    mesh_ids = {}
-    for name, x, y, z, yaw, s in places:
-        if name not in mesh_ids:
-            mesh_ids[name] = sc.add_mesh(name, mesher.build_all(PROP_MODELS[name]()))
-        sc.add_node(name, mesh_ids[name], translation=(x, z, -y), rotation=gltf.yaw_quat(yaw),
+    sc.add_node("Terrain", sc.add_mesh("Terrain", mesher.build_all(g, core)), parent=root,
+                translation=(0.0, 0.0, -(j0 * TV - y_center)))
+    own = [p for p in places if j0 * TV <= p[2] < j1 * TV]
+    ids = _prop_meshes(sc, sorted({p[0] for p in own}))
+    for name, x, y, z, yaw, s in own:
+        sc.add_node(name, ids[name], translation=(x, z, -(y - y_center)), rotation=gltf.yaw_quat(yaw),
                     scale=(s, s, s) if s != 1.0 else None, parent=root)
     size = sc.write(path)
-    print(f"местность {mid}: окно wy={wy0}, объектов {len(places)}, {size // 1024} КБ")
-    return places
+    print(f"кусок {mid} вокруг y={y_center}: объектов {len(own)}, {size // 1024} КБ")
+    return own

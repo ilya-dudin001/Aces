@@ -347,6 +347,80 @@ def radar():
     return g.trim_base()
 
 
+def truck(seed=2):
+    """Грузовик Opel Blitz (UNIT): кабина, капот, кузов с тентом и рёбрами."""
+    g = _grid(16, 34, 12, UNIT)
+    x0, x1 = 3, 13
+    body = (98, 104, 82)
+    canvas = (150, 140, 108)
+    for y in (5, 6, 11, 12, 24, 25):          # колёса
+        for x in (x0 - 1, x1):
+            g.box(x, y, 0, x + 1, y + 1, 3, (40, 40, 38))
+    g.box(x0, 3, 1, x1, 30, 2, (60, 60, 56))   # рама
+    g.box(x0 + 1, 25, 2, x1 - 1, 31, 5, body)  # капот
+    g.box(x0, 26, 5, x1, 27, 6, shade(body, 0.8))
+    g.box(x0, 20, 2, x1, 25, 8, body)          # кабина
+    g.box(x0 + 1, 24, 6, x1 - 1, 25, 8, (60, 76, 96))   # лобовое стекло
+    g.box(x0, 3, 2, x1, 19, 4, shade(body, 0.9))        # борта кузова
+    for y in range(3, 19):
+        for x in range(x0, x1):
+            k = 4 + int(2.6 * math.sin(math.pi * (x - x0 + 0.5) / (x1 - x0)))
+            for z in range(4, k + 1):
+                if z == k or x in (x0, x1 - 1):
+                    g.set(x, y, z, shade(canvas, 0.86) if y % 4 == 0 else canvas)
+    return g.trim_base()
+
+
+def halftrack(seed=3):
+    """Бронетранспортёр Sd.Kfz. 251 (UNIT): передние колёса, гусеницы, открытый корпус."""
+    g = _grid(16, 36, 10, UNIT)
+    x0, x1 = 3, 13
+    base = DUNKELGELB
+    for y in (28, 29):
+        for x in (x0 - 1, x1):
+            g.box(x, y, 0, x + 1, y + 1, 3, (40, 40, 38))
+    for y in range(4, 22):
+        for x in (x0, x0 + 1, x1 - 2, x1 - 1):
+            g.box(x, y, 0, x + 1, y + 1, 2, (84, 84, 78) if (y % 3 == 1 and z_ok(x, x0, x1)) else (52, 50, 46))
+    for y in range(3, 33):
+        for x in range(x0, x1):
+            w = 1 if y > 26 else 0
+            if x < x0 + w or x >= x1 - w:
+                continue
+            top = 5 if y < 26 else 4
+            for z in range(2, top + 1):
+                inside = x0 + 1 < x < x1 - 2 and 5 < y < 24 and z >= 3
+                if inside:
+                    continue
+                c = OLIVGRUN if vnoise(x * 0.3 + seed, y * 0.3, seed) > 0.64 else base
+                g.set(x, y, z, c)
+    g.box(x0 + 2, 6, 2, x1 - 2, 23, 3, (70, 66, 54))       # пол десанта
+    g.box(7, 20, 5, 9, 22, 7, (60, 62, 58))               # пулемёт со щитком
+    return g.trim_base()
+
+
+def z_ok(x, x0, x1):
+    return x in (x0 + 1, x1 - 2)
+
+
+def bunker(seed=4):
+    """ДОТ (PROP): бетонный каземат с амбразурой и маскировкой дёрном."""
+    g = _grid(22, 22, 8, PROP)
+    con = (150, 148, 138)
+    for x in range(3, 19):
+        for y in range(3, 19):
+            d = max(abs(x - 10.5), abs(y - 10.5))
+            h = 5 if d < 6 else (4 if d < 7 else 3)
+            for z in range(h):
+                c = con if vnoise(x * 0.6, y * 0.6 + z, seed) < 0.75 else shade(con, 0.88)
+                g.set(x, y, z, c)
+            if d < 5 and vnoise(x * 0.4, y * 0.4, seed + 1) > 0.45:
+                g.set(x, y, h, (84, 110, 56))          # дёрн на крыше
+    g.box(7, 18, 2, 14, 19, 3, (30, 30, 30))          # амбразура
+    g.box(9, 19, 1, 12, 21, 2, shade(con, 0.8))
+    return g.trim_base()
+
+
 def _trim_base(self):
     """Обрезает пустоту и ставит пивот в центр основания."""
     occ = np.argwhere(self.v > 0)
